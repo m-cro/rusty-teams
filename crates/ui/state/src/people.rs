@@ -40,11 +40,12 @@ pub fn resolve_names(state: &AppState, user_ids: &[String]) -> HashMap<String, S
         return HashMap::new();
     }
     let mut names = local_names_of(state, user_ids);
-    let missing: Vec<String> = user_ids
+    // The store looks up every entry, and one person can be in many reactions.
+    let missing: HashSet<&String> = user_ids
         .iter()
         .filter(|user_id| !names.contains_key(*user_id))
-        .cloned()
         .collect();
+    let missing: Vec<String> = missing.into_iter().cloned().collect();
     names.extend(stored_names(&state.store, &missing));
     names
 }
