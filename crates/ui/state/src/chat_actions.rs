@@ -442,9 +442,12 @@ impl AppState {
         notifications: ChannelNotifications,
         cx: &mut Context<Self>,
     ) {
-        let Some(previous) = self.channel_notifications(channel_id) else {
+        let Some(shown) = self.channel_notifications(channel_id) else {
             return;
         };
+        // The list can show an older choice for a moment, as the engine stores what it sent.
+        let chosen = (self.channel_notification_saves.get(channel_id)).and_then(NewestSave::newest);
+        let previous = chosen.copied().unwrap_or(shown);
         if previous == notifications {
             return;
         }
@@ -458,12 +461,9 @@ impl AppState {
         let Some(engine) = engine_or_demo else {
             return;
         };
-        let (save, newest) = (self.channel_notification_saves)
-            .entry(channel_id.to_owned())
-            .or_insert_with(|| (NewestSave::default(), notifications));
-        *newest = notifications;
-        let is_first = save.start(previous);
-        if is_first {
+        let saves = &mut self.channel_notification_saves;
+        let save = saves.entry(channel_id.to_owned()).or_default();
+        if save.start(previous, notifications) {
             self.send_channel_notifications(engine, channel_id.to_owned(), notifications, cx);
         }
     }
@@ -485,21 +485,19 @@ impl AppState {
                 Err(_) => Some(app_base::ui_locale::tr("state.cancelled")),
             };
             this.update(cx, |state, cx| {
-                let Some((save, newest)) = state.channel_notification_saves.get_mut(&channel_id)
-                else {
+                let Some(save) = state.channel_notification_saves.get_mut(&channel_id) else {
                     return;
                 };
-                let newest = *newest;
-                let after = save.finish(sent, failure.is_none(), &newest);
-                let shown = match &after {
-                    AfterSave::GoBack(saved) => *saved,
-                    _ => newest,
-                };
+                let after = save.finish(sent, failure.is_none());
+                let (AfterSave::Done(shown)
+                | AfterSave::SendNewest(shown)
+                | AfterSave::GoBack(shown)) = after;
                 // The engine has stored what it sent.
                 let _ = state.store.set_channel_notifications(&channel_id, shown);
                 state.show_changed_teams(cx);
                 match after {
-                    AfterSave::SendNewest => {
+                    AfterSave::SendNewest(newest) => {
+                        let engine = state.engine.clone().unwrap_or(engine);
                         return state.send_channel_notifications(engine, channel_id, newest, cx);
                     }
                     AfterSave::GoBack(_) => {
@@ -509,7 +507,7 @@ impl AppState {
                         let text = app_base::ui_locale::tr_with("state.action_failed", &values);
                         state.raise_notice(text, None, cx);
                     }
-                    AfterSave::Done => {}
+                    AfterSave::Done(_) => {}
                 }
                 state.channel_notification_saves.remove(&channel_id);
             })

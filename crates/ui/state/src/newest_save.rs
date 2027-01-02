@@ -3,51 +3,73 @@
 /// One save at a time. A value chosen meanwhile goes out after it, those in between never do.
 #[derive(Debug)]
 pub struct NewestSave<T> {
-    /// What the service has, while a save is running.
-    saved: Option<T>,
+    running: Option<Values<T>>,
 }
 
+#[derive(Debug)]
+struct Values<T> {
+    /// What the service has.
+    saved: T,
+    /// What was chosen last.
+    newest: T,
+}
+
+/// Each with the value that shows now.
 #[derive(Debug, PartialEq, Eq)]
 pub enum AfterSave<T> {
-    Done,
-    /// Something else was chosen meanwhile.
-    SendNewest,
+    Done(T),
+    /// This was chosen meanwhile.
+    SendNewest(T),
     /// The save failed. This is what the service has.
     GoBack(T),
 }
 
 impl<T> Default for NewestSave<T> {
     fn default() -> Self {
-        NewestSave { saved: None }
+        NewestSave { running: None }
     }
 }
 
 impl<T: Clone + PartialEq> NewestSave<T> {
     /// `before` is the value before this choice. Says whether to send it now.
-    pub fn start(&mut self, before: T) -> bool {
-        let is_first = self.saved.is_none();
-        self.saved.get_or_insert(before);
-        is_first
+    pub fn start(&mut self, before: T, wanted: T) -> bool {
+        match &mut self.running {
+            Some(values) => {
+                values.newest = wanted;
+                false
+            }
+            None => {
+                self.running = Some(Values {
+                    saved: before,
+                    newest: wanted,
+                });
+                true
+            }
+        }
     }
 
-    pub fn is_running(&self) -> bool {
-        self.saved.is_some()
+    /// What was chosen last, while a save runs.
+    pub fn newest(&self) -> Option<&T> {
+        self.running.as_ref().map(|values| &values.newest)
     }
 
-    /// `newest` is the value that shows now.
-    pub fn finish(&mut self, sent: T, worked: bool, newest: &T) -> AfterSave<T> {
-        let was_newest = sent == *newest;
+    pub fn finish(&mut self, sent: T, worked: bool) -> AfterSave<T> {
+        let Some(mut values) = self.running.take() else {
+            return AfterSave::Done(sent);
+        };
+        let was_newest = sent == values.newest;
         if worked {
-            self.saved = Some(sent);
+            values.saved = sent;
         }
-        if self.saved.as_ref() == Some(newest) {
-            self.saved = None;
-            return AfterSave::Done;
+        if values.saved == values.newest {
+            return AfterSave::Done(values.newest);
         }
-        match self.saved.take_if(|_| was_newest) {
-            Some(saved) => AfterSave::GoBack(saved),
-            None => AfterSave::SendNewest,
+        if was_newest {
+            return AfterSave::GoBack(values.saved);
         }
+        let newest = values.newest.clone();
+        self.running = Some(values);
+        AfterSave::SendNewest(newest)
     }
 }
 
@@ -58,32 +80,34 @@ mod tests {
     #[test]
     fn only_the_newest_value_goes_out_after_the_running_save() {
         let mut save = NewestSave::default();
-        assert!(save.start(1));
-        assert!(!save.start(2));
-        assert!(!save.start(3));
-        assert_eq!(save.finish(2, true, &4), AfterSave::SendNewest);
-        assert_eq!(save.finish(4, true, &4), AfterSave::Done);
-        assert!(!save.is_running());
+        assert!(save.start(1, 2));
+        assert!(!save.start(2, 3));
+        assert!(!save.start(3, 4));
+        assert_eq!(save.finish(2, true), AfterSave::SendNewest(4));
+        assert_eq!(save.newest(), Some(&4));
+        assert_eq!(save.finish(4, true), AfterSave::Done(4));
+        assert_eq!(save.newest(), None);
     }
 
     #[test]
     fn a_failure_goes_back_to_what_was_saved_last() {
         let mut save = NewestSave::default();
-        save.start(1);
-        save.start(2);
-        assert_eq!(save.finish(2, true, &3), AfterSave::SendNewest);
-        assert_eq!(save.finish(3, false, &3), AfterSave::GoBack(2));
-        assert!(save.start(2));
-        assert_eq!(save.finish(3, false, &4), AfterSave::SendNewest);
-        assert_eq!(save.finish(4, false, &4), AfterSave::GoBack(2));
+        save.start(1, 2);
+        save.start(2, 3);
+        assert_eq!(save.finish(2, true), AfterSave::SendNewest(3));
+        assert_eq!(save.finish(3, false), AfterSave::GoBack(2));
+        assert!(save.start(2, 3));
+        save.start(3, 4);
+        assert_eq!(save.finish(3, false), AfterSave::SendNewest(4));
+        assert_eq!(save.finish(4, false), AfterSave::GoBack(2));
     }
 
     #[test]
     fn a_value_chosen_back_is_not_sent_again_after_a_failure() {
         let mut save = NewestSave::default();
-        save.start(1);
-        save.start(2);
-        assert_eq!(save.finish(2, false, &1), AfterSave::Done);
-        assert!(!save.is_running());
+        save.start(1, 2);
+        save.start(2, 1);
+        assert_eq!(save.finish(2, false), AfterSave::Done(1));
+        assert_eq!(save.newest(), None);
     }
 }
