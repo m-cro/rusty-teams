@@ -710,11 +710,14 @@ impl AppState {
         undo: impl FnOnce(&mut ChatRecord),
         cx: &mut Context<Self>,
     ) {
-        let Some(mut chat) = self.chat_record(chat_id) else {
+        let Ok(Some(mut chat)) = self.store.chat(chat_id) else {
             return;
         };
         undo(&mut chat);
         let _ = self.store.upsert_chats(std::slice::from_ref(&chat));
+        if let Some(engine) = &self.engine {
+            engine.recount_opened_chat(chat_id);
+        }
         self.show_changed_chat(chat_id, cx);
     }
 
@@ -752,7 +755,7 @@ impl AppState {
         merge_members(&mut with_members.members, &people);
         let added: Vec<Option<String>> = (with_members.members.iter())
             .map(|member| member.user_id.clone())
-            .filter(|id| !chat.members.iter().any(|member| member.user_id == *id))
+            .filter(|id| id.is_some() && !chat.members.iter().any(|one| one.user_id == *id))
             .collect();
         let _ = self.store.upsert_chats(std::slice::from_ref(&with_members));
         self.show_changed_chat(chat_id, cx);
@@ -2168,6 +2171,7 @@ mod tests {
         };
         let mut group = chat("group", "group");
         group.title = "Old".into();
+        group.request = Some(true);
         group.members = vec![person("ana"), person("ben"), person("cem")];
         store.upsert_chats(&[group]).unwrap();
         let engine = crate::app_state::failing_test_engine(store.clone());
@@ -2179,6 +2183,7 @@ mod tests {
             state.remove_chat_member("group", "ana", cx);
             state.add_chat_members("group", vec![person("dia")], HistoryShare::None, cx);
             state.set_pinned("group", "first", true, cx);
+            state.accept_chat("group", None, cx);
             // These reached Teams meanwhile.
             let mut now = state.chat_record("group").unwrap();
             now.members
@@ -2186,7 +2191,6 @@ mod tests {
             now.members.push(person("eva"));
             store.upsert_chats(&[now]).unwrap();
             store.set_chat_muted("group", true).unwrap();
-            state.show_changed_chat("group", cx);
             let mut pins = state.pinned_messages("group").to_vec();
             pins[0].message_id = "second".into();
             pins.extend(state.pinned_messages("group").to_vec());
@@ -2202,7 +2206,11 @@ mod tests {
                 let pins = state.pinned_messages("group").to_vec();
                 (state.chat_record("group").unwrap(), pins)
             });
-            if chat.title == "Old" && names(&chat) == ["ana", "ben", "eva"] && pins.len() == 1 {
+            if chat.title == "Old"
+                && chat.request == Some(true)
+                && names(&chat) == ["ana", "ben", "eva"]
+                && pins.len() == 1
+            {
                 assert!(chat.muted);
                 assert_eq!(pins[0].message_id, "second");
                 break;
