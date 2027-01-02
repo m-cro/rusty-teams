@@ -361,6 +361,7 @@ pub struct AppState {
     personal_activity: Option<crate::backend::PersonalActivity>,
     personal_sync_wake: Option<Arc<tokio::sync::Notify>>,
     pub(crate) personal_presence: crate::own_status::PersonalPresence,
+    pub(crate) status_changes: crate::own_status::StatusChanges,
     /// Receipts awaiting the personal transport; retried on the next open or session reconnect.
     pub(crate) pending_receipts: Arc<Mutex<HashMap<String, String>>>,
     /// Per-chat lock so personal read and mark-unread writes cannot interleave on the server.
@@ -1047,6 +1048,7 @@ impl AppState {
             personal_activity: None,
             personal_sync_wake: None,
             personal_presence: Default::default(),
+            status_changes: Default::default(),
             pending_receipts: Arc::new(Mutex::new(HashMap::new())),
             personal_mark_turns: Arc::new(Mutex::new(HashMap::new())),
             mute_turns: Arc::new(Mutex::new(HashMap::new())),
