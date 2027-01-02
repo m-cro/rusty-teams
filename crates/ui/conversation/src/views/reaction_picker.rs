@@ -32,10 +32,6 @@ use crate::theme;
 use crate::views::image_memory::bounded;
 
 /// Screen readers have words for the standard ones.
-pub(super) fn emoji_name(glyph: &str) -> String {
-    chatsvc::custom_emoji(glyph).map_or(glyph.to_owned(), |emoji| format!(":{}:", emoji.name))
-}
-
 const PICKER_QUICK: [&str; 6] = [
     "\u{1F44D}",
     "\u{2764}",
@@ -292,7 +288,7 @@ impl ReactionPicker {
         });
         let for_grid = self.cursor.press(key, &rows.collect::<Vec<_>>());
         if for_grid {
-            self.cursor.show_in(&self.scroll, key);
+            self.cursor.show_in(&self.scroll);
             self.clicked_tab = None;
             cx.notify();
         }
@@ -301,6 +297,7 @@ impl ReactionPicker {
 
     /// `to_top` for a new search or tab; custom emoji that load later keep the scroll position.
     fn refresh_results(&mut self, to_top: bool, cx: &mut Context<Self>) {
+        let chosen = self.chosen().map(|(_, glyph)| glyph.clone());
         self.results = self.results(cx);
         let offer = self.offer;
         self.results.retain(|glyph| offer.allows(glyph));
@@ -331,6 +328,15 @@ impl ReactionPicker {
             }
         }
         self.rows = rows;
+        let cells = self.rows.iter().enumerate().flat_map(|(row, cells)| {
+            let cells = match cells {
+                GridRow::Cells(cells) => cells.as_slice(),
+                GridRow::Header(_) => &[],
+            };
+            (cells.iter().enumerate()).map(move |(column, (_, glyph))| ((row, column), glyph))
+        });
+        let same = cells.filter(|(_, glyph)| Some(*glyph) == chosen.as_ref());
+        self.cursor.follow(same.map(|(cell, _)| cell));
         if self.category_rows != previous_sections {
             // Sections moved, so the clicked tab no longer matches its row.
             self.clicked_tab = None;
@@ -523,7 +529,7 @@ impl ReactionPicker {
             .contains(&emoticons::without_tone(&reaction_glyph(&glyph)));
         div()
             .id(("reaction-picker-cell", index))
-            .button_named(emoji_name(&shown))
+            .button_named(emoticons::spoken_name(&shown))
             .aria_toggled(selected.into())
             .relative()
             .size(px(CELL_SIZE))
@@ -540,7 +546,7 @@ impl ReactionPicker {
                 let Some(emoji) = chatsvc::custom_emoji(&shown) else {
                     return cell.child(emoticons::picture(&shown, 20.));
                 };
-                let label = emoji_name(&shown);
+                let label = emoticons::spoken_name(&shown);
                 let cell =
                     cell.tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx));
                 match self.app.read(cx).directory.image(&emoji.image_url()) {
@@ -861,8 +867,9 @@ impl Render for ReactionPicker {
             } else {
                 0.
             };
-        let spoken = (self.chosen())
-            .map(|(index, glyph)| row_announcement(Some(*index), emoji_name(&self.toned(glyph))));
+        let spoken = (self.chosen()).map(|(index, glyph)| {
+            row_announcement(Some(*index), emoticons::spoken_name(&self.toned(glyph)))
+        });
         let picker = cx.entity();
         let keys = move |key, _: &mut Window, cx: &mut App| {
             picker.update(cx, |picker, cx| picker.on_grid_key(key, cx))

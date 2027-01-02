@@ -421,12 +421,24 @@ impl FunPicker {
     }
 
     fn rebuild_emoji_rows(&mut self, cx: &App) {
+        let chosen = self.emoji_at_cursor().cloned();
         let custom = &self.app.read(cx).offered_custom_emoji();
         self.emoji_rows = if self.custom_only {
             chunked(matching_custom(&self.query, custom))
         } else {
             emoji_rows(&self.query, &self.recent.reaction_glyphs(custom), custom)
         };
+        if chosen.is_some() {
+            let cells = self.emoji_rows.iter().enumerate().flat_map(|(row, cells)| {
+                let glyphs = match cells {
+                    EmojiRow::Cells(glyphs) => glyphs.as_slice(),
+                    EmojiRow::Header(_) => &[],
+                };
+                (glyphs.iter().enumerate()).map(move |(column, glyph)| ((row, column), glyph))
+            });
+            let same = cells.filter(|(_, glyph)| Some(*glyph) == chosen.as_ref());
+            self.cursor.follow(same.map(|(cell, _)| cell));
+        }
     }
 
     fn on_app_event(&mut self, _: Entity<AppState>, event: &AppEvent, cx: &mut Context<Self>) {
@@ -502,15 +514,18 @@ impl FunPicker {
         }
     }
 
-    /// The emoji that the arrow keys chose, in the skin tone of the picker.
-    fn chosen_emoji(&self) -> Option<String> {
+    fn emoji_at_cursor(&self) -> Option<&String> {
         let (row, column) = (self.cursor.cell()).filter(|_| self.tab == Tab::Emoji)?;
         match self.emoji_rows.get(row)? {
-            EmojiRow::Cells(glyphs) => {
-                (glyphs.get(column)).map(|glyph| emoticons::with_tone(glyph, self.skin_tone))
-            }
+            EmojiRow::Cells(glyphs) => glyphs.get(column),
             EmojiRow::Header(_) => None,
         }
+    }
+
+    /// The emoji that the arrow keys chose, in the skin tone of the picker.
+    fn chosen_emoji(&self) -> Option<String> {
+        let glyph = self.emoji_at_cursor()?;
+        Some(emoticons::with_tone(glyph, self.skin_tone))
     }
 
     fn chosen_sticker(&self) -> Option<&'static Sticker> {
@@ -535,7 +550,7 @@ impl FunPicker {
         };
         let for_grid = self.cursor.press(key, &rows);
         if for_grid {
-            self.cursor.show_in(scroll, key);
+            self.cursor.show_in(scroll);
             self.clicked_section = None;
             cx.notify();
         }
@@ -608,6 +623,16 @@ impl FunPicker {
                     .ok();
             }),
         ))
+    }
+
+    #[cfg(test)]
+    pub fn show_emoji(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_tab(Tab::Emoji, window, cx);
+    }
+
+    #[cfg(test)]
+    pub fn chosen_cell(&self) -> Option<(usize, usize)> {
+        self.cursor.cell()
     }
 
     pub fn is_open(&self, cx: &App) -> bool {
@@ -1213,10 +1238,7 @@ impl Render for FunPicker {
             Tab::Sticker => self.render_stickers(cx),
         };
         let chosen = (self.chosen_emoji())
-            .map(|glyph| {
-                chatsvc::custom_emoji(&glyph)
-                    .map_or(glyph.clone(), |emoji| format!(":{}:", emoji.name))
-            })
+            .map(|glyph| emoticons::spoken_name(&glyph))
             .or_else(|| Some(self.chosen_sticker()?.name.to_owned()));
         let spoken = (self.cursor.cell().zip(chosen)).map(|((row, column), name)| {
             row_announcement(Some(row * EMOJI_COLUMNS + column), name)
@@ -1450,6 +1472,17 @@ mod tests {
             EmojiRow::Cells(glyphs) => glyphs[1].clone(),
             EmojiRow::Header(label) => panic!("{label}"),
         });
+        // An emoji of the organization goes before it.
+        picker.update(cx, |picker, cx| {
+            let EmojiRow::Cells(glyphs) = &mut picker.emoji_rows[1] else {
+                panic!("no emoji");
+            };
+            glyphs.insert(0, "party;0-demo-abc".into());
+            picker.cursor.follow([(1, 2)].into_iter());
+            assert_eq!(picker.emoji_at_cursor(), Some(&second));
+            picker.rebuild_emoji_rows(cx);
+            assert_eq!(picker.emoji_at_cursor(), Some(&second));
+        });
         cx.simulate_keystrokes("enter");
         assert_eq!(*picked.borrow(), [second]);
 
@@ -1462,6 +1495,24 @@ mod tests {
             let sticker = picker.chosen_sticker().unwrap();
             assert_eq!(sticker.id, picker.sticker_rows[1][0].id);
         });
+        // This one takes a text first.
+        let place = picker.read_with(cx, |picker, _| {
+            let rows = picker.sticker_rows.iter().enumerate();
+            rows.flat_map(|(row, stickers)| {
+                (stickers.iter().enumerate()).map(move |(column, sticker)| (row, column, sticker))
+            })
+            .find(|(_, _, sticker)| sticker.edit.is_some())
+            .map(|(row, column, _)| (row, column))
+            .unwrap()
+        });
+        picker.update(cx, |picker, _| picker.cursor.reset());
+        for key in
+            std::iter::repeat_n("down", place.0 + 1).chain(std::iter::repeat_n("right", place.1))
+        {
+            cx.simulate_keystrokes(key);
+        }
+        cx.simulate_keystrokes("enter");
+        assert!(picker.read_with(cx, |picker, _| picker.sticker_editor.is_some()));
     }
 
     #[gpui_kit::test]

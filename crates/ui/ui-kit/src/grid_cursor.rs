@@ -57,18 +57,20 @@ impl GridCursor {
         true
     }
 
-    /// The list shows the row after this key. On the way up it shows the one before it too: that
-    /// is a heading, or what a heading that stays at the top covers.
-    pub fn show_in(self, scroll: &UniformListScrollHandle, key: GridKey) {
-        let Some((row, _)) = self.0 else {
-            return;
-        };
-        let goes_up = matches!(key, GridKey::Up | GridKey::Back);
-        let shown = match goes_up || row == 1 {
-            true => row.saturating_sub(1),
-            false => row,
-        };
-        scroll.scroll_to_item(shown, ScrollStrategy::Nearest);
+    /// For rows that changed while a cell was chosen: `same` has the places of its content now.
+    /// The nearest one stays chosen.
+    pub fn follow(&mut self, same: impl Iterator<Item = (usize, usize)>) {
+        if let Some((row, _)) = self.0 {
+            self.0 = same.min_by_key(|(at, _)| at.abs_diff(row));
+        }
+    }
+
+    /// The list shows the chosen row and the one before it: that is a heading, or what a heading
+    /// that stays at the top covers.
+    pub fn show_in(self, scroll: &UniformListScrollHandle) {
+        if let Some((row, _)) = self.0 {
+            scroll.scroll_to_item_with_offset(row, ScrollStrategy::Nearest, 1);
+        }
     }
 }
 
@@ -82,16 +84,20 @@ pub fn cell_ring() -> Div {
         .border_color(theme::text())
 }
 
+fn left_and_right() -> (GridKey, GridKey) {
+    match mirrored() {
+        true => (GridKey::On, GridKey::Back),
+        false => (GridKey::Back, GridKey::On),
+    }
+}
+
 /// `press` gets the arrow keys of the field in `element`, and says whether they were for the grid.
 pub fn with_grid_keys<E: InteractiveElement>(
     element: E,
     press: impl Fn(GridKey, &mut Window, &mut App) -> bool + 'static,
 ) -> E {
     let press = Rc::new(press);
-    let (left, right) = match mirrored() {
-        true => (GridKey::On, GridKey::Back),
-        false => (GridKey::Back, GridKey::On),
-    };
+    let (left, right) = left_and_right();
     let go = move |key| {
         let press = press.clone();
         move |window: &mut Window, cx: &mut App| {
@@ -111,7 +117,17 @@ pub fn with_grid_keys<E: InteractiveElement>(
 
 #[cfg(test)]
 mod tests {
-    use super::{GridCursor, GridKey};
+    use gpui_kit::set_mirrored_on_this_thread;
+
+    use super::{GridCursor, GridKey, left_and_right};
+
+    #[test]
+    fn left_goes_on_where_text_runs_from_right_to_left() {
+        set_mirrored_on_this_thread(Some(true));
+        let keys = left_and_right();
+        set_mirrored_on_this_thread(None);
+        assert_eq!(keys, (GridKey::On, GridKey::Back));
+    }
 
     fn walk(rows: &[usize], keys: &[GridKey]) -> Vec<Option<(usize, usize)>> {
         let mut cursor = GridCursor::default();
@@ -147,6 +163,15 @@ mod tests {
         ];
         let expected: Vec<_> = (cells.into_iter().map(Some)).chain([None]).collect();
         assert_eq!(walk(&rows, &keys), expected);
+    }
+
+    #[test]
+    fn the_cell_stays_with_its_content_when_rows_arrive() {
+        let mut cursor = GridCursor(Some((1, 7)));
+        cursor.follow([(9, 3), (2, 0)].into_iter());
+        assert_eq!(cursor.cell(), Some((2, 0)));
+        cursor.follow(std::iter::empty());
+        assert_eq!(cursor.cell(), None);
     }
 
     #[test]

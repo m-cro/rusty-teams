@@ -207,7 +207,13 @@ impl SectionNameForm {
         let custom = &self.state.read(cx).offered_custom_emoji();
         self.custom_tab &= !custom.is_empty();
         let choices = icon_choices(&self.query.read(cx).value(), custom, self.custom_tab);
+        let chosen = self.chosen().cloned();
         self.rows = emoji_rows(choices);
+        let cells = self.rows.iter().enumerate().flat_map(|(row, glyphs)| {
+            (glyphs.iter().enumerate()).map(move |(column, glyph)| ((row, column), glyph))
+        });
+        let same = cells.filter(|(_, glyph)| Some(*glyph) == chosen.as_ref());
+        self.cursor.follow(same.map(|(cell, _)| cell));
         cx.notify();
     }
 
@@ -235,7 +241,7 @@ impl SectionNameForm {
         let rows: Vec<usize> = self.rows.iter().map(Vec::len).collect();
         let for_grid = self.cursor.press(key, &rows);
         if for_grid {
-            self.cursor.show_in(&self.scroll, key);
+            self.cursor.show_in(&self.scroll);
             cx.notify();
         }
         for_grid
@@ -372,7 +378,7 @@ impl SectionNameForm {
         let Some(emoji) = chatsvc::custom_emoji(glyph) else {
             return cell.child(emoticons::picture(glyph, CHOICE_SIZE));
         };
-        let label = icon_name(glyph);
+        let label = emoticons::spoken_name(glyph);
         let directory = &self.state.read(cx).directory;
         cell.tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
             .child(
@@ -471,7 +477,7 @@ impl SectionNameForm {
                                         .font_family(theme::EMOJI_FONT_FAMILY)
                                         .cursor_pointer()
                                         .hover(|cell| cell.bg(theme::popup_hover()))
-                                        .button_named(icon_name(glyph))
+                                        .button_named(emoticons::spoken_name(glyph))
                                         .relative()
                                         .map(|cell| this.icon_choice(cell, glyph, cx))
                                         .children(
@@ -494,7 +500,10 @@ impl SectionNameForm {
         .h(px(EMOJI_GRID_HEIGHT));
         let form = cx.entity();
         let spoken = (self.cursor.cell().zip(self.chosen())).map(|((row, column), glyph)| {
-            row_announcement(Some(row * EMOJI_COLUMNS + column), icon_name(glyph))
+            row_announcement(
+                Some(row * EMOJI_COLUMNS + column),
+                emoticons::spoken_name(glyph),
+            )
         });
         let picker = cx.entity();
         let keys = move |key, _: &mut Window, cx: &mut App| {
@@ -587,11 +596,6 @@ impl Render for SectionNameForm {
             )
             .when(self.picker_open, |form| form.child(self.picker(cx)))
     }
-}
-
-/// An org emoji has a name, and a screen reader knows that of the others.
-fn icon_name(glyph: &str) -> String {
-    chatsvc::custom_emoji(glyph).map_or(glyph.to_owned(), |emoji| format!(":{}:", emoji.name))
 }
 
 pub fn open_section_name_dialog(
