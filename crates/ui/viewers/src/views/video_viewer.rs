@@ -1,9 +1,11 @@
-use app_ui_kit::spoken::read_news;
+use app_ui_kit::list_cursor::TabStop as _;
+use app_ui_kit::spoken::{SpokenControl as _, read_news};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use app_ui_kit::spinner::spinner;
+use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{h_flex, v_flex};
@@ -431,12 +433,14 @@ impl VideoViewer {
             .child(
                 h_flex()
                     .id("video-viewer-error-open")
+                    .button_named(tr("video_viewer.open_externally"))
                     .flex_none()
                     .h(px(32.))
                     .px(px(14.))
                     .gap(px(6.))
                     .items_center()
                     .rounded(px(6.))
+                    .tab_stop_with_ring_inside()
                     .bg(theme::accent())
                     .cursor_pointer()
                     .hover(|button| button.opacity(0.9))
@@ -444,7 +448,7 @@ impl VideoViewer {
                     .text_color(white())
                     .child(symbol("open_in_new", 16., white()))
                     .child(tr("video_viewer.open_externally"))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_press(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.open_externally(cx);
                     })),
@@ -654,7 +658,6 @@ impl Render for VideoViewer {
         div()
             .id("video-viewer")
             .key_context("VideoViewer")
-            .track_focus(&self.focus_handle)
             .absolute()
             .top_0()
             .left_0()
@@ -704,6 +707,7 @@ impl Render for VideoViewer {
                 viewer.child(div().absolute().top_0().left_0().size_full().occlude())
             })
             .child(footer)
+            .focus_trap("video-viewer-keyboard", &self.focus_handle)
     }
 }
 
