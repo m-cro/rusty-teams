@@ -65,14 +65,22 @@ impl<T: Clone> LocalChange<T> {
         saved.filter(|_| failed)
     }
 
-    /// Takes what Teams has now. Returns what to show in its place: an answer to an earlier change
-    /// does not hide a later one.
-    pub(crate) fn read(&mut self, saved: impl FnOnce(Option<&T>) -> T) -> Option<T> {
-        if self.on_their_way == 0 {
-            return None;
+    /// What was chosen last, until Teams has answered every change. It is shown until then: an
+    /// answer to another change may have been read before this one arrived.
+    pub(crate) fn newest(&self) -> Option<&T> {
+        self.newest.as_ref()
+    }
+
+    /// What Teams has, as far as the app knows.
+    pub(crate) fn saved(&self) -> Option<&T> {
+        self.saved.as_ref()
+    }
+
+    /// Notes what Teams has now.
+    pub(crate) fn read(&mut self, saved: T) {
+        if self.on_their_way > 0 {
+            self.saved = Some(saved);
         }
-        self.saved = Some(saved(self.saved.as_ref()));
-        self.newest.clone().filter(|_| self.on_their_way > 1)
     }
 }
 
@@ -100,13 +108,17 @@ mod tests {
     }
 
     #[test]
-    fn an_earlier_answer_does_not_hide_a_later_change() {
+    fn the_newest_change_counts_until_the_last_answer() {
         let mut change = LocalChange::default();
-        assert_eq!(change.read(|_| "none"), None);
+        change.read("none");
+        assert_eq!((change.newest(), change.saved()), (None, None));
         let _first = change.start("none", "busy");
-        assert_eq!(change.read(|_| "busy"), None);
         let _second = change.start("busy", "away");
-        assert_eq!(change.read(|_| "busy"), Some("away"));
+        change.finish(Some("busy"));
+        change.read("busy");
+        assert_eq!(change.newest(), Some(&"away"));
+        assert_eq!(change.finish(None), Some("busy"));
+        assert_eq!(change.newest(), None);
     }
 
     #[tokio::test]

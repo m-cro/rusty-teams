@@ -2628,6 +2628,11 @@ impl AppState {
                     raw_kind,
                     raw_activity,
                 );
+                let kind = own_user_id
+                    .as_ref()
+                    .filter(|own| *own == user_id)
+                    .and_then(|_| self.chosen_presence())
+                    .unwrap_or(kind);
                 let activity_changed = self.directory.set_activity(user_id, activity);
                 let previous = self.directory.presence_of(user_id);
                 // After a failed read, only a different value shows that the engine heard of them.
@@ -2683,6 +2688,10 @@ impl AppState {
                 activity,
                 update.out_of_office,
             );
+            let kind = (self.directory.me.as_ref())
+                .filter(|me| me.user_id == update.user_id)
+                .and_then(|_| self.chosen_presence())
+                .unwrap_or(kind);
             let activity_changed = self.directory.set_activity(&update.user_id, activity);
             let presence_changed = self.directory.set_presence(&update.user_id, kind);
             if activity_changed || presence_changed {
