@@ -1,9 +1,10 @@
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::render::elements::emoji_text;
-use app_ui_kit::spoken::read_news;
+use app_ui_kit::spoken::{SpokenControl as _, read_news};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
-    Disableable as _,
+    Disableable as _, FocusTrapElement as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -58,6 +59,7 @@ pub struct ForwardDialog {
     /// A new chat stays the target of these people when the message did not go through.
     created: Option<(Vec<String>, String)>,
     error: Option<String>,
+    focus: FocusHandle,
     _subscriptions: [Subscription; 2],
 }
 
@@ -87,6 +89,7 @@ impl ForwardDialog {
             sending: false,
             created: None,
             error: None,
+            focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
     }
@@ -351,6 +354,7 @@ impl ForwardDialog {
             .child(
                 div()
                     .id("forward-close")
+                    .button_named(tr("common.close"))
                     .size(px(CLOSE_SIZE))
                     .flex_none()
                     .flex()
@@ -358,19 +362,25 @@ impl ForwardDialog {
                     .justify_center()
                     .rounded_full()
                     .map(|button| match self.sending {
-                        true => button.opacity(DISABLED_OPACITY),
+                        true => button.opacity(DISABLED_OPACITY).on_press_nothing(),
                         false => button
+                            .tab_stop_with_ring_inside()
                             .cursor_pointer()
-                            .hover(|button| button.bg(theme::popup_hover())),
+                            .hover(|button| button.bg(theme::popup_hover()))
+                            .on_press(cx.listener(|this, _, _, cx| this.close(cx))),
                     })
-                    .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
                     .child(symbol("close", 20., theme::text_muted())),
             )
     }
 
     fn send_button(&self, enabled: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let label = tr(match self.request {
+            ForwardRequest::Messages(_) => "forward.action",
+            ForwardRequest::Recap(_) => "image_menu.share",
+        });
         let button = h_flex()
             .id("forward-send")
+            .button_named(label.clone())
             .h(px(BUTTON_HEIGHT))
             .px(px(16.))
             .gap(px(6.))
@@ -383,17 +393,15 @@ impl ForwardDialog {
             .when(self.sending, |button| {
                 button.child(icon(IconName::Loader, 14., theme::on_accent()))
             })
-            .child(tr(match self.request {
-                ForwardRequest::Messages(_) => "forward.action",
-                ForwardRequest::Recap(_) => "image_menu.share",
-            }));
+            .child(label);
         if enabled {
             button
+                .tab_stop_with_ring_inside()
                 .cursor_pointer()
                 .hover(|button| button.bg(theme::accent_text()))
-                .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
+                .on_press(cx.listener(|this, _, _, cx| this.send(cx)))
         } else {
-            button.opacity(DISABLED_OPACITY)
+            button.opacity(DISABLED_OPACITY).on_press_nothing()
         }
     }
 
@@ -573,7 +581,8 @@ impl Render for ForwardDialog {
                                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                             )
                             .child(self.send_button(enabled, cx)),
-                    ),
+                    )
+                    .focus_trap("forward-keyboard", &self.focus),
             )
     }
 }

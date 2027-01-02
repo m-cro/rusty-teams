@@ -1,7 +1,9 @@
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::spoken::{SpokenControl as _, joined};
 use chrono::Local;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
+    FocusTrapElement as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
@@ -54,7 +56,7 @@ pub struct StatusMessageDialog {
     mentions: Vec<StatusMention>,
     suggestions: Option<Suggestions>,
     lookup: Option<Task<()>>,
-    schedule_focus: FocusHandle,
+    focus: FocusHandle,
     show_when_messaged: bool,
     expiry: NoteDuration,
     has_message: bool,
@@ -234,7 +236,7 @@ impl StatusMessageDialog {
             input,
             suggestions: None,
             lookup: None,
-            schedule_focus: cx.focus_handle().tab_stop(true),
+            focus: cx.focus_handle(),
             show_when_messaged: note.as_ref().is_some_and(|note| note.show_when_messaged),
             expiry: NoteDuration::DEFAULT,
             has_message: note.is_some(),
@@ -496,15 +498,17 @@ impl StatusMessageDialog {
             .child(
                 div()
                     .id("status-message-close")
+                    .button_named(tr("common.close"))
                     .size(px(CLOSE_SIZE))
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded_full()
+                    .tab_stop_with_ring_inside()
                     .cursor_pointer()
                     .hover(|button| button.bg(theme::popup_hover()))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusMessageDialogEvent::Close)))
+                    .on_press(cx.listener(|_, _, _, cx| cx.emit(StatusMessageDialogEvent::Close)))
                     .child(symbol("close", 20., theme::text_muted())),
             )
     }
@@ -645,6 +649,7 @@ impl StatusMessageDialog {
     fn done_button(&self, enabled: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let button = h_flex()
             .id("status-message-done")
+            .button_named(tr("common.done"))
             .h(px(BUTTON_HEIGHT))
             .px(px(16.))
             .items_center()
@@ -656,11 +661,12 @@ impl StatusMessageDialog {
             .child(tr("common.done"));
         if enabled {
             button
+                .tab_stop_with_ring_inside()
                 .cursor_pointer()
                 .hover(|button| button.bg(theme::accent_text()))
-                .on_click(cx.listener(|this, _, _, cx| this.finish(cx)))
+                .on_press(cx.listener(|this, _, _, cx| this.finish(cx)))
         } else {
-            button.opacity(DISABLED_OPACITY)
+            button.opacity(DISABLED_OPACITY).on_press_nothing()
         }
     }
 }
@@ -747,59 +753,48 @@ impl Render for StatusMessageDialog {
                     .when(can_schedule_out_of_office, |card| {
                         card.child(div().w_full().h(px(1.)).bg(theme::border()))
                             .child(
-                                div().w_full().p(px(CARD_PADDING)).child(
-                                    h_flex()
-                                        .id("status-message-schedule-oof")
-                                        .debug_selector(|| "status-message-schedule-oof".into())
-                                        .track_focus(&self.schedule_focus)
-                                        .w_full()
-                                        .px(px(8.))
-                                        .py(px(6.))
-                                        .gap(px(8.))
-                                        .items_center()
-                                        .rounded(px(6.))
-                                        .cursor_pointer()
-                                        .text_size(theme::text_label())
-                                        .text_color(theme::text())
-                                        .hover(|row| row.bg(theme::popup_hover()))
-                                        .focus(|row| row.bg(theme::popup_hover()))
-                                        .child(super::widgets::icon(
-                                            IconName::Calendar,
-                                            15.,
-                                            theme::text_soft(),
-                                        ))
-                                        .child(
-                                            div().flex_1().child(tr("status.schedule_out_of_office")),
-                                        )
-                                        .child(super::widgets::icon(
-                                            IconName::ChevronRight,
-                                            14.,
-                                            theme::text_muted(),
-                                        ))
-                                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                                cx.stop_propagation();
-                                                let app = this.app.clone();
-                                                cx.emit(StatusMessageDialogEvent::Close);
-                                                window.defer(cx, move |window, cx| {
-                                                    super::out_of_office_dialog::open_out_of_office_dialog(
-                                                        app, window, cx,
-                                                    );
-                                                });
-                                            }
-                                        }))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            let app = this.app.clone();
-                                            cx.emit(StatusMessageDialogEvent::Close);
-                                            window.defer(cx, move |window, cx| {
-                                                super::out_of_office_dialog::open_out_of_office_dialog(
-                                                    app, window, cx,
-                                                );
-                                            });
-                                        })),
-                                ),
-                            )
-                    }),
+                            div().w_full().p(px(CARD_PADDING)).child(
+                                h_flex()
+                                    .id("status-message-schedule-oof")
+                                    .debug_selector(|| "status-message-schedule-oof".into())
+                                    .button_named(tr("status.schedule_out_of_office"))
+                                    .w_full()
+                                    .px(px(8.))
+                                    .py(px(6.))
+                                    .gap(px(8.))
+                                    .items_center()
+                                    .rounded(px(6.))
+                                    .tab_stop_with_ring_inside()
+                                    .cursor_pointer()
+                                    .text_size(theme::text_label())
+                                    .text_color(theme::text())
+                                    .hover(|row| row.bg(theme::popup_hover()))
+                                    .child(super::widgets::icon(
+                                        IconName::Calendar,
+                                        15.,
+                                        theme::text_soft(),
+                                    ))
+                                    .child(
+                                        div().flex_1().child(tr("status.schedule_out_of_office")),
+                                    )
+                                    .child(super::widgets::icon(
+                                        IconName::ChevronRight,
+                                        14.,
+                                        theme::text_muted(),
+                                    ))
+                                    .on_press(cx.listener(|this, _, window, cx| {
+                                        let app = this.app.clone();
+                                        cx.emit(StatusMessageDialogEvent::Close);
+                                        window.defer(cx, move |window, cx| {
+                                            super::out_of_office_dialog::open_out_of_office_dialog(
+                                                app, window, cx,
+                                            );
+                                        });
+                                    })),
+                            ),
+                        )
+                    })
+                    .focus_trap("status-message-keyboard", &self.focus),
             )
     }
 }

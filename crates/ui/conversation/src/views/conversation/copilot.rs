@@ -1,3 +1,4 @@
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::spoken::{SpokenControl as _, read_news, read_text};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -301,6 +302,7 @@ impl ConversationView {
                     .children(SUGGESTIONS.iter().enumerate().map(|(index, prompt)| {
                         div()
                             .id(("copilot-suggestion", index))
+                            .button_named(tr(prompt))
                             .w_full()
                             .px(px(12.))
                             .py(px(10.))
@@ -309,10 +311,11 @@ impl ConversationView {
                             .text_size(theme::text_small())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme::text())
+                            .tab_stop_with_ring_inside()
                             .cursor_pointer()
                             .hover(|chip| chip.bg(theme::row_hover()))
                             .child(tr(prompt))
-                            .on_click(
+                            .on_press(
                                 cx.listener(move |this, _, _, cx| this.ask_copilot(tr(prompt), cx)),
                             )
                     }));
