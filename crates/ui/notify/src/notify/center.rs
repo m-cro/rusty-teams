@@ -5837,6 +5837,7 @@ mod tests {
         cx.update(|cx| cx.set_app_identity("test.teams", "Teams"));
         let window = cx.add_empty_window();
         let (first, second, center) = window.update(two_accounts);
+        window.update(|_, cx| center.update(cx, |center, _| center.demo_mode = false));
         let asked = Rc::new(RefCell::new(Vec::new()));
         let AppEvent::OrgMessage(message) = unopened_org_message() else {
             unreachable!()
