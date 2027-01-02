@@ -103,8 +103,12 @@ impl AppState {
             .settings
             .as_ref()
             .and_then(|settings| settings.display_locale.clone());
+        let settings_lock = self.account_settings_lock.clone();
         let receiver = runtime::spawn(async move {
-            let settings = engine.language_settings().await;
+            let settings = {
+                let _guard = settings_lock.lock().await;
+                engine.language_settings().await
+            };
             let locale = settings
                 .as_ref()
                 .ok()
@@ -487,6 +491,7 @@ impl AppState {
         let Some(engine_or_demo) = self.chat_action_engine(cx) else {
             return;
         };
+        let written = updated.clone();
         let previous = self.translation.settings.replace(updated);
         self.save_translation_settings();
         self.translation_changed(cx);
@@ -494,10 +499,17 @@ impl AppState {
         let Some(engine) = engine_or_demo else {
             return;
         };
+        let settings_lock = self.account_settings_lock.clone();
         self.run_chat_action(
             label,
-            async move { engine.patch_language_settings(patch).await },
+            async move {
+                let _guard = settings_lock.lock().await;
+                engine.patch_language_settings(patch).await
+            },
             move |state, cx| {
+                if state.translation.settings.as_ref() != Some(&written) {
+                    return state.refresh_translation_settings(cx);
+                }
                 state.translation.settings = previous;
                 state.save_translation_settings();
                 state.translation_changed(cx);
