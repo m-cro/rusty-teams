@@ -86,6 +86,10 @@ pub struct CalendarState {
     /// A mailbox setting (work hours, shorten events, categories) failed to load; read them again once online.
     mailbox_settings_failed: bool,
     work_hours_save: NewestSave<WorkHours>,
+    /// Counts the choices and the answers to them, to tell an older read.
+    work_hours_changes: u64,
+    /// A read came during a save and is done again after it.
+    work_hours_unread: bool,
     /// Bumped when the hour grid should align to local «now» (open / Today / day-week span).
     pub calendar_scroll_to_now: u64,
     _requests: Subscription,
@@ -164,6 +168,8 @@ impl CalendarState {
             calendar_changes_ended: HashMap::new(),
             mailbox_settings_failed: false,
             work_hours_save: NewestSave::default(),
+            work_hours_changes: 0,
+            work_hours_unread: false,
             calendar_scroll_to_now: 0,
             _requests: requests,
         };

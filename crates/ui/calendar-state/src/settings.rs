@@ -152,7 +152,7 @@ impl CalendarState {
         else {
             return;
         };
-        let hours_at_start = self.calendar_prefs.work_hours.clone();
+        let changes_at_start = self.work_hours_changes;
         let receiver =
             crate::runtime::spawn(async move { engine.remote().mailbox_settings().await });
         cx.spawn(async move |this, cx| {
@@ -163,7 +163,7 @@ impl CalendarState {
                 Ok(mailbox) => {
                     if let Some(hours) = &mailbox.working_hours {
                         state.mailbox_time_zone = hours.time_zone.clone();
-                        let work_hours = state.hours_to_show(hours, &hours_at_start);
+                        let work_hours = state.hours_after_read(hours, changes_at_start, cx);
                         let locale = hours.locale.clone();
                         let prefs = &state.calendar_prefs;
                         if work_hours != prefs.work_hours || locale != prefs.mailbox_locale {
@@ -200,12 +200,25 @@ impl CalendarState {
         .detach();
     }
 
-    /// An answer can be older than hours that were chosen since it was asked for.
-    fn hours_to_show(&self, read: &MailboxWorkingHours, at_start: &WorkHours) -> WorkHours {
-        let shown = &self.calendar_prefs.work_hours;
-        match self.work_hours_save.newest().is_some() || shown != at_start {
-            true => shown.clone(),
-            false => work_hours_from(read),
+    /// What to show after a read. It can be older than hours chosen or saved since it was asked
+    /// for. Then they stay, and the mailbox is read again.
+    fn hours_after_read(
+        &mut self,
+        read: &MailboxWorkingHours,
+        changes_at_start: u64,
+        cx: &mut Context<Self>,
+    ) -> WorkHours {
+        if self.work_hours_changes == changes_at_start && self.work_hours_save.newest().is_none() {
+            return work_hours_from(read);
+        }
+        self.work_hours_unread = true;
+        self.read_hours_again(cx);
+        self.calendar_prefs.work_hours.clone()
+    }
+
+    fn read_hours_again(&mut self, cx: &mut Context<Self>) {
+        if self.work_hours_save.newest().is_none() && std::mem::take(&mut self.work_hours_unread) {
+            self.load_work_hours(cx);
         }
     }
 
@@ -215,6 +228,7 @@ impl CalendarState {
         if previous == hours {
             return;
         }
+        self.work_hours_changes += 1;
         let wanted = hours.clone();
         self.update_calendar_prefs(|prefs| prefs.work_hours = wanted, cx);
         if self.mode.demo {
@@ -255,6 +269,7 @@ impl CalendarState {
         failure: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.work_hours_changes += 1;
         match self.work_hours_save.finish(sent, failure.is_none()) {
             AfterSave::Done(_) => {}
             AfterSave::SendNewest(newest) => self.send_work_hours(newest, cx),
@@ -262,6 +277,7 @@ impl CalendarState {
                 self.revert_work_hours(saved, failure.unwrap_or_default(), cx)
             }
         }
+        self.read_hours_again(cx);
     }
 
     fn revert_work_hours(&mut self, previous: WorkHours, error: String, cx: &mut Context<Self>) {
@@ -430,7 +446,6 @@ mod tests {
         };
         let (first, second) = (without(Weekday::Fri), without(Weekday::Mon));
         app.update(cx, |state, cx| {
-            // The first choice is on its way.
             let before = WorkHours::default();
             let read = super::MailboxWorkingHours {
                 days: before.days.clone(),
@@ -439,17 +454,23 @@ mod tests {
                 time_zone: None,
                 locale: None,
             };
-            assert_eq!(state.hours_to_show(&read, &before), before);
-            assert!(state.work_hours_save.start(before.clone(), first.clone()));
+            let start = state.work_hours_changes;
+            assert_eq!(state.hours_after_read(&read, start, cx), before);
+            // The first choice is on its way.
+            assert!(state.work_hours_save.start(before, first.clone()));
             state.calendar_prefs.work_hours = first.clone();
-            assert_eq!(state.hours_to_show(&read, &before), first);
-            assert_eq!(state.hours_to_show(&read, &first), first);
+            let during_save = state.work_hours_changes;
+            assert_eq!(state.hours_after_read(&read, during_save, cx), first);
+            assert!(state.work_hours_unread, "read again after the save");
             state.set_work_hours(second.clone(), cx);
             assert_eq!(state.calendar_prefs.work_hours, second);
             // Teams has it, and the second goes out, which fails without a session.
             state.work_hours_sent(first.clone(), None, cx);
             assert_eq!(state.calendar_prefs.work_hours, first);
             assert_eq!(state.work_hours_save.newest(), None);
+            assert!(!state.work_hours_unread);
+            // This read began during the save and is answered after it.
+            assert_eq!(state.hours_after_read(&read, during_save, cx), first);
         });
     }
 
