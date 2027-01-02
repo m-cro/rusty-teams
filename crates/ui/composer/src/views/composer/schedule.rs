@@ -51,10 +51,7 @@ fn preset_glyph(kind: PresetKind) -> &'static str {
 }
 
 fn schedule_rows() -> Stateful<Div> {
-    v_flex()
-        .id("schedule-rows")
-        .role(Role::Menu)
-        .aria_label(tr("composer.schedule.send"))
+    v_flex().id("schedule-rows").role(Role::Menu)
 }
 
 fn menu_row(id: ElementId, name: String) -> Stateful<Div> {
@@ -396,7 +393,7 @@ impl Composer {
     }
 
     fn render_schedule_picker(&self, popover: &SchedulePopover, cx: &mut Context<Self>) -> Div {
-        let mut list = schedule_rows();
+        let mut list = schedule_rows().aria_label(tr("composer.schedule.send"));
         for (index, preset) in popover.presets.iter().enumerate() {
             list = list.child(
                 menu_row(
