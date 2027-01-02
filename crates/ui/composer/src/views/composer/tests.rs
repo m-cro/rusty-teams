@@ -5057,9 +5057,89 @@ two https://c.d"
         let draft = typist.draft();
         let table = (0..3).find_map(|line| draft.table(line)).expect("table");
         assert_eq!((table.row_count(), table.column_count()), (2, 3));
+
+        typist.press("ctrl-alt-= down");
+        let (said, menus) = spoken_menu(&mut typist);
+        assert!(said.to_lowercase().contains("left"), "{said}");
+        let name = FormatButton::TableInsertLine.menu_label();
+        assert!(menus.contains(&name), "{name}: {menus:?}");
     }
 
-    /// Its toolbar went away with the selection.
+    /// Enter must not send a wrong choice, or format text that the user went on with.
+    #[gpui_kit::test]
+    fn a_format_menu_gives_the_keys_back_when_the_user_goes_on(cx: &mut TestAppContext) {
+        use super::super::FormatButton;
+        use super::super::menu_press::OpenMenus;
+
+        let mut typist = typist(cx);
+        let composer = typist.composer.clone();
+        let menus = |typist: &mut Typist<'_>| typist.cx.update(|cx| composer.read(cx).open_menus());
+        let open = |typist: &mut Typist<'_>, button| {
+            typist.act(|window, cx| {
+                composer.update(cx, |composer, cx| composer.press_format(button, window, cx));
+                window.render_frame(cx);
+            });
+        };
+        typist.press("ctrl-shift-x");
+        for button in [FormatButton::FontColor, FormatButton::Table] {
+            open(&mut typist, button);
+            assert_ne!(menus(&mut typist), OpenMenus::default());
+            typist.type_text("a");
+            assert_eq!(menus(&mut typist), OpenMenus::default(), "{button:?}");
+        }
+        open(&mut typist, FormatButton::FontSize);
+        typist.act(|window, cx| {
+            composer.update(cx, |composer, cx| composer.open_link_editor(window, cx))
+        });
+        assert_eq!(menus(&mut typist), OpenMenus::default());
+    }
+
+    #[gpui_kit::test]
+    fn enter_changes_nothing_when_the_menu_has_no_row_for_the_text(cx: &mut TestAppContext) {
+        use super::super::FormatButton;
+
+        let _english = crate::i18n::locale_test_lock();
+        let mut typist = typist(cx);
+        typist.act(|window, _| window.activate_a11y_for_test());
+        let composer = typist.composer.clone();
+        let open = |typist: &mut Typist<'_>, button| {
+            typist.act(|window, cx| {
+                composer.update(cx, |composer, cx| composer.press_format(button, window, cx))
+            });
+            assert_eq!(spoken_menu(typist).0, "");
+        };
+        typist.press("ctrl-shift-x");
+        typist.type_text("- item");
+        let list = typist.draft();
+        assert!(matches!(list.lines()[0], teams_core::LineKind::Bullet(_)));
+        open(&mut typist, FormatButton::ParagraphStyle);
+        typist.press("enter");
+        assert_eq!(typist.draft().lines(), list.lines());
+
+        // One letter has a colour, the other none.
+        typist.press("shift-left");
+        typist.act(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                let red = Some(super::super::format_menus::FONT_COLORS[0].color);
+                composer.apply_color(
+                    super::super::format_menus::FormatPopup::FontColor,
+                    red,
+                    window,
+                    cx,
+                )
+            })
+        });
+        typist.press("shift-left");
+        let colored = typist.draft();
+        open(&mut typist, FormatButton::FontColor);
+        typist.press("enter");
+        assert_eq!(typist.draft().marks(), colored.marks());
+        open(&mut typist, FormatButton::FontColor);
+        typist.press("up");
+        assert_eq!(spoken_menu(&mut typist).0, "Automatic");
+    }
+
+    /// Its button went away with the toolbar.
     #[gpui_kit::test]
     fn a_format_menu_that_is_not_drawn_leaves_the_keys_to_the_text(cx: &mut TestAppContext) {
         use super::super::format_menus::FormatPopup;

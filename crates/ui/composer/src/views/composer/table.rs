@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use app_ui_kit::spoken::SpokenControl as _;
+use app_ui_kit::suggestions::row_announcement;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{
     Copy, Cut, InlineToken, InputContent, InputEvent, Paste, Textarea, TextareaState,
@@ -17,7 +18,6 @@ use teams_core::{
     PICKER_COLUMNS, PICKER_ROWS, TABLE_MARK, Table, TableEdit, TypingStyle,
 };
 
-use super::menu_keys::row_spoken;
 use super::{Composer, DraftDecorations, FormatButton, StepKind, custom_emoji, emoji_pictures};
 use crate::i18n::{tr, tr_with};
 use crate::theme::{self, ElevatedSurface as _};
@@ -537,6 +537,7 @@ impl Composer {
                     return;
                 }
                 self.table_selection = None;
+                self.close_menus_with_keys();
                 let typing = self
                     .cell_style
                     .take()
@@ -958,7 +959,10 @@ impl Composer {
                 .id("table-line-menu")
                 .role(Role::Menu)
                 .aria_label(kind.button().menu_label())
-                .child(row_spoken(menu.highlighted, edit_label(menu.chosen())))
+                .child(row_announcement(
+                    Some(menu.highlighted),
+                    edit_label(menu.chosen()),
+                ))
                 .min_w(px(MENU_WIDTH))
                 .p(px(MENU_PADDING))
                 .rounded(px(10.))
@@ -983,6 +987,7 @@ impl Composer {
 
     pub(super) fn render_table_picker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let picker = self.table_picker.as_ref()?;
+        self.format_menu_drawn.set(true);
         let size = tr_with(
             "composer.table.insert",
             &[
@@ -1024,8 +1029,8 @@ impl Composer {
             v_flex()
                 .id("table-picker")
                 .group_named(FormatButton::Table.menu_label())
-                .child(row_spoken(
-                    picker.rows * (PICKER_COLUMNS + 1) + picker.columns,
+                .child(row_announcement(
+                    Some(picker.rows * (PICKER_COLUMNS + 1) + picker.columns),
                     size.clone(),
                 ))
                 .p(px(10.))

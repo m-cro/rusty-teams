@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use app_ui_kit::spoken::SpokenControl as _;
+use app_ui_kit::suggestions::row_announcement;
 use gpui_kit::component::{h_flex, tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -8,7 +9,6 @@ use teams_core::{Draft, FormatState, LineKind, MarkKind, SizeStep, TypingStyle};
 
 use super::Composer;
 use super::FormatButton;
-use super::menu_keys::row_spoken;
 use super::table::CellFormat;
 use crate::i18n::tr;
 use crate::theme::{self, ElevatedSurface as _};
@@ -150,6 +150,10 @@ impl FormatPopup {
             FormatPopup::FontColor => &FONT_COLORS,
             _ => &HIGHLIGHT_COLORS,
         }
+    }
+
+    pub(super) fn has_swatches(self) -> bool {
+        matches!(self, FormatPopup::Highlight | FormatPopup::FontColor)
     }
 
     fn button(self) -> FormatButton {
@@ -384,6 +388,25 @@ impl Composer {
         self.toggle_lines(LineKind::Code(None), window, cx);
     }
 
+    /// Whether a part of the selection has a colour.
+    pub(super) fn has_some_color(
+        &self,
+        popup: FormatPopup,
+        cell: Option<&CellFormat>,
+        cx: &App,
+    ) -> bool {
+        let (draft, selection) = match cell {
+            Some(cell) => (&cell.draft, cell.selection.clone()),
+            None => (&self.draft, self.selection(cx)),
+        };
+        let marker = popup.marker();
+        draft.marks().iter().any(|mark| {
+            mark.kind.same_format(&marker)
+                && mark.range.start < selection.end
+                && selection.start < mark.range.end
+        })
+    }
+
     pub(super) fn current_color(
         &self,
         popup: FormatPopup,
@@ -419,22 +442,23 @@ impl Composer {
         if self.format_popup != Some(popup) {
             return None;
         }
+        self.format_menu_drawn.set(true);
         let row = self.format_menu_row(popup, cell, cx);
         let content = match popup {
             FormatPopup::ParagraphStyle => self.render_paragraph_menu(row, cx),
             FormatPopup::FontSize => self.render_font_size_menu(row, cell, cx),
             _ => self.render_color_picker(popup, row, cell, cx),
         };
-        let role = match popup {
-            FormatPopup::ParagraphStyle | FormatPopup::FontSize => Role::Menu,
-            FormatPopup::Highlight | FormatPopup::FontColor => Role::Group,
+        let role = match popup.has_swatches() {
+            true => Role::Group,
+            false => Role::Menu,
         };
         Some(
             content
                 .id(ElementId::Name(format!("format-popup-{popup:?}").into()))
                 .role(role)
                 .aria_label(popup.button().menu_label())
-                .child(row_spoken(row, popup.row_label(row)))
+                .children(row.map(|row| row_announcement(Some(row), popup.row_label(row))))
                 .rounded(px(10.))
                 .flyout_surface()
                 .occlude()
@@ -449,21 +473,21 @@ impl Composer {
     fn render_color_picker(
         &self,
         popup: FormatPopup,
-        highlighted: usize,
+        highlighted: Option<usize>,
         cell: Option<&CellFormat>,
         cx: &mut Context<Self>,
     ) -> Div {
         let current = self.current_color(popup, cell, cx);
-        let rows = popup.palette().chunks(SWATCH_COLUMNS).map(|row| {
+        let swatches: Vec<_> = popup.palette().iter().enumerate().collect();
+        let rows = swatches.chunks(SWATCH_COLUMNS).map(|row| {
             h_flex()
                 .gap(px(SWATCH_GAP))
-                .children(row.iter().map(|swatch| {
+                .children(row.iter().map(|(index, swatch)| {
+                    let index = *index;
                     let color = swatch.color;
                     let name = swatch.name;
                     let selected = current == Some(color);
-                    let has_keys = self.format_menu_row.is_some()
-                        && popup.palette().get(highlighted).map(|swatch| swatch.color)
-                            == Some(color);
+                    let focused = self.format_menu_row == Some(index);
                     swallow_mouse_down(
                         div()
                             .id(ElementId::Name(
@@ -476,7 +500,7 @@ impl Composer {
                             .bg(rgb(color))
                             .cursor_pointer()
                             .border_2()
-                            .border_color(if has_keys {
+                            .border_color(if focused {
                                 theme::accent()
                             } else if selected {
                                 theme::text()
@@ -503,7 +527,7 @@ impl Composer {
                 .text_size(theme::text_small())
                 .text_color(theme::text())
                 .cursor_pointer()
-                .when(highlighted == popup.palette().len(), |row| {
+                .when(highlighted == Some(popup.palette().len()), |row| {
                     row.bg(theme::popup_hover())
                 })
                 .hover(|row| row.bg(theme::popup_hover())),
@@ -533,7 +557,7 @@ impl Composer {
 
     fn render_font_size_menu(
         &self,
-        highlighted: usize,
+        highlighted: Option<usize>,
         cell: Option<&CellFormat>,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -553,7 +577,9 @@ impl Composer {
                     .text_size(theme::text_label())
                     .text_color(theme::text())
                     .when(current, |row| row.font_weight(FontWeight::BOLD))
-                    .when(index == highlighted, |row| row.bg(theme::popup_hover()))
+                    .when(Some(index) == highlighted, |row| {
+                        row.bg(theme::popup_hover())
+                    })
                     .cursor_pointer()
                     .hover(|row| row.bg(theme::popup_hover())),
             )
@@ -568,7 +594,7 @@ impl Composer {
             .children(rows)
     }
 
-    fn render_paragraph_menu(&self, highlighted: usize, cx: &mut Context<Self>) -> Div {
+    fn render_paragraph_menu(&self, highlighted: Option<usize>, cx: &mut Context<Self>) -> Div {
         let current = self.draft.heading_at(self.selection(cx).start);
         let rows = PARAGRAPH_STYLES.iter().zip(STYLE_SIZES).enumerate().map(
             |(index, ((level, label), size))| {
@@ -586,7 +612,9 @@ impl Composer {
                         .text_color(theme::text())
                         .when(level.is_some(), |row| row.font_weight(FontWeight::BOLD))
                         .cursor_pointer()
-                        .when(index == highlighted, |row| row.bg(theme::popup_hover()))
+                        .when(Some(index) == highlighted, |row| {
+                            row.bg(theme::popup_hover())
+                        })
                         .hover(|row| row.bg(theme::popup_hover())),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {

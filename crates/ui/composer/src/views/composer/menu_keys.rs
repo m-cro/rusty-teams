@@ -1,8 +1,9 @@
 //! The arrow keys and Enter in the menus of the format bar. The text keeps the focus meanwhile.
 
-use app_ui_kit::spoken::announcement;
+use std::ops::Range;
+
 use gpui_kit::*;
-use teams_core::{FormatState, PICKER_COLUMNS, PICKER_ROWS};
+use teams_core::{FormatState, LineKind, PICKER_COLUMNS, PICKER_ROWS};
 
 use super::Composer;
 use super::format_menus::{FONT_SIZES, FormatPopup, PARAGRAPH_STYLES, SWATCH_COLUMNS};
@@ -16,9 +17,23 @@ pub(super) enum MenuKey {
     Right,
 }
 
-/// Said for every row that the keys go to. Two rows are two elements, so each is said.
-pub(super) fn row_spoken(row: usize, text: String) -> impl IntoElement {
-    announcement(("format-menu-spoken", row), text)
+impl MenuKey {
+    /// With an interface from right to left the next one is at the left.
+    fn in_reading_direction(self) -> Self {
+        match self {
+            MenuKey::Left if mirrored() => MenuKey::Right,
+            MenuKey::Right if mirrored() => MenuKey::Left,
+            key => key,
+        }
+    }
+
+    /// Where the keys start when no row is picked yet.
+    fn first_row(self, count: usize) -> usize {
+        match self {
+            MenuKey::Down | MenuKey::Right => 0,
+            MenuKey::Up | MenuKey::Left => count - 1,
+        }
+    }
 }
 
 /// The row after `row` in a list of `count`, which goes round.
@@ -55,41 +70,56 @@ impl TablePicker {
 }
 
 impl Composer {
-    /// A menu stays set when its toolbar goes away, and must not take the keys then.
-    fn format_menus_are_drawn(&self, cx: &App) -> bool {
-        !self.app.read(cx).markdown_mode
-            && (self.format_bar_open() || self.post_layout() || self.toolbar_requested(cx))
+    /// The user goes on in the text, or something else opens that takes the keys.
+    pub(super) fn close_menus_with_keys(&mut self) {
+        self.format_popup = None;
+        self.table_picker = None;
+        self.table_menu = None;
     }
 
     /// The row of an open format menu that Enter picks: the one the keys went to, else what the
-    /// text has now.
+    /// text has now. `None` when the text has several or something that is not in the menu.
     pub(super) fn format_menu_row(
         &self,
         popup: FormatPopup,
         cell: Option<&CellFormat>,
         cx: &App,
-    ) -> usize {
-        if let Some(row) = self.format_menu_row {
-            return row;
+    ) -> Option<usize> {
+        if self.format_menu_row.is_some() {
+            return self.format_menu_row;
         }
         match popup {
             FormatPopup::ParagraphStyle => {
-                let current = self.draft.heading_at(self.selection(cx).start);
-                let row = (PARAGRAPH_STYLES.iter()).position(|(level, _)| *level == current);
-                row.unwrap_or(0)
+                let style = self.paragraph_style(&self.selection(cx))?;
+                (PARAGRAPH_STYLES.iter()).position(|(level, _)| *level == style)
             }
-            FormatPopup::FontSize => {
-                let row = (FONT_SIZES.iter())
-                    .position(|(_, size, _)| self.size_state(*size, cell, cx) == FormatState::On);
-                row.unwrap_or(0)
-            }
+            FormatPopup::FontSize => (FONT_SIZES.iter())
+                .position(|(_, size, _)| self.size_state(*size, cell, cx) == FormatState::On),
             FormatPopup::Highlight | FormatPopup::FontColor => {
-                let current = self.current_color(popup, cell, cx);
                 let palette = popup.palette();
-                let row = (palette.iter()).position(|swatch| Some(swatch.color) == current);
-                row.unwrap_or(palette.len())
+                match self.current_color(popup, cell, cx) {
+                    Some(color) => palette.iter().position(|swatch| swatch.color == color),
+                    None => (!self.has_some_color(popup, cell, cx)).then_some(palette.len()),
+                }
             }
         }
+    }
+
+    /// The style that all lines of the selection have. A list or a quote has none of the menu.
+    fn paragraph_style(&self, selection: &Range<usize>) -> Option<Option<u8>> {
+        let first = self.draft.line_at(selection.start);
+        let last = self
+            .draft
+            .line_at(selection.end.saturating_sub(1).max(selection.start));
+        let mut styles = self.draft.lines()[first..=last]
+            .iter()
+            .map(|line| match line {
+                LineKind::Text => Some(None),
+                LineKind::Heading(level) => Some(Some(*level)),
+                _ => None,
+            });
+        let style = styles.next()??;
+        styles.all(|other| other == Some(style)).then_some(style)
     }
 
     /// `false` leaves the key to the text.
@@ -99,6 +129,7 @@ impl Composer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let key = key.in_reading_direction();
         if let Some(menu) = self.table_menu.as_mut() {
             match key {
                 MenuKey::Up => menu.step(-1),
@@ -108,7 +139,7 @@ impl Composer {
             cx.notify();
             return true;
         }
-        if !self.format_menus_are_drawn(cx) {
+        if !self.format_menu_drawn.get() {
             return false;
         }
         if let Some(picker) = self.table_picker.as_mut() {
@@ -120,14 +151,17 @@ impl Composer {
             return false;
         };
         let cell = self.cell_format(window, cx);
-        let row = self.format_menu_row(popup, cell.as_ref(), cx);
-        self.format_menu_row = Some(match popup {
-            FormatPopup::ParagraphStyle => step_in_list(row, PARAGRAPH_STYLES.len(), key),
-            FormatPopup::FontSize => step_in_list(row, FONT_SIZES.len(), key),
-            FormatPopup::Highlight | FormatPopup::FontColor => {
-                step_in_swatches(row, popup.palette().len() + 1, key)
-            }
-        });
+        let count = match popup {
+            FormatPopup::ParagraphStyle => PARAGRAPH_STYLES.len(),
+            FormatPopup::FontSize => FONT_SIZES.len(),
+            FormatPopup::Highlight | FormatPopup::FontColor => popup.palette().len() + 1,
+        };
+        let row = match self.format_menu_row(popup, cell.as_ref(), cx) {
+            None => key.first_row(count),
+            Some(row) if popup.has_swatches() => step_in_swatches(row, count, key),
+            Some(row) => step_in_list(row, count, key),
+        };
+        self.format_menu_row = Some(row);
         cx.notify();
         true
     }
@@ -138,7 +172,7 @@ impl Composer {
             self.accept_table_menu(None, window, cx);
             return true;
         }
-        if !self.format_menus_are_drawn(cx) {
+        if !self.format_menu_drawn.get() {
             return false;
         }
         if let Some(picker) = &self.table_picker {
@@ -150,7 +184,11 @@ impl Composer {
             return false;
         };
         let cell = self.cell_format(window, cx);
-        let row = self.format_menu_row(popup, cell.as_ref(), cx);
+        let Some(row) = self.format_menu_row(popup, cell.as_ref(), cx) else {
+            self.close_menus_with_keys();
+            cx.notify();
+            return true;
+        };
         match popup {
             FormatPopup::ParagraphStyle => {
                 self.set_paragraph_style(PARAGRAPH_STYLES[row].0, window, cx)
@@ -167,7 +205,17 @@ impl Composer {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::set_mirrored_on_this_thread;
+
     use super::{MenuKey, step_in_list, step_in_swatches};
+
+    #[test]
+    fn left_and_right_follow_the_side_where_reading_starts() {
+        set_mirrored_on_this_thread(Some(true));
+        let keys = [MenuKey::Left, MenuKey::Right, MenuKey::Up].map(MenuKey::in_reading_direction);
+        set_mirrored_on_this_thread(None);
+        assert_eq!(keys, [MenuKey::Right, MenuKey::Left, MenuKey::Up]);
+    }
 
     #[test]
     fn the_arrows_go_round_in_a_list() {

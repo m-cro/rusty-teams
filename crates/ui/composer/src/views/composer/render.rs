@@ -419,6 +419,7 @@ impl Composer {
 
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.format_menu_drawn.set(false);
         let focused = self.input.focus_handle(cx).contains_focused(window, cx);
         let can_send = self.can_send(cx);
         let can_attach = self.can_add_attachments(cx);
@@ -997,7 +998,7 @@ impl Render for Composer {
                 if this.side_input_focused(window, cx) {
                     return;
                 }
-                if this.accept_menu(window, cx) {
+                if !action.secondary && !action.shift && this.accept_menu(window, cx) {
                     cx.stop_propagation();
                 } else if this.cell_has_focus(window, cx) {
                 } else if this.link_editor.is_some() {
