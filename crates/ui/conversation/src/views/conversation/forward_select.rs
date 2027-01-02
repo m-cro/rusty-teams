@@ -1,5 +1,3 @@
-use app_ui_kit::list_cursor::TabStop as _;
-use app_ui_kit::spoken::SpokenControl as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::h_flex;
@@ -11,6 +9,8 @@ use crate::rows::MessageRow;
 use crate::theme;
 use crate::views::widgets::icon;
 use app_ui_kit::layout::ROW_PADDING;
+use app_ui_kit::list_cursor::TabStop as _;
+use app_ui_kit::spoken::SpokenControl as _;
 
 pub const FORWARD_FOOTER_TAG: &str = "forward-footer";
 pub const FORWARD_FOOTER_BAR_TAG: &str = "forward-footer/bar";
@@ -164,7 +164,6 @@ impl ConversationView {
 fn next_button(enabled: bool, cx: &mut Context<ConversationView>) -> Stateful<Div> {
     let button = h_flex()
         .id("forward-footer-next")
-        .button_named(next_label())
         .debug_selector(|| FORWARD_FOOTER_NEXT_TAG.into())
         .h(px(BUTTON_HEIGHT))
         .flex_none()
@@ -175,14 +174,15 @@ fn next_button(enabled: bool, cx: &mut Context<ConversationView>) -> Stateful<Di
         .text_color(theme::on_accent())
         .text_size(theme::text_label())
         .font_weight(FontWeight::SEMIBOLD)
-        .child(next_label());
+        .child(next_label())
+        .button_named(next_label());
     if enabled {
         button
-            .tab_stop_with_ring_inside()
             .cursor_pointer()
             .hover(|button| button.bg(theme::accent_text()))
+            .tab_stop_with_ring_inside()
             .on_press(cx.listener(|this, _, _, cx| this.forward_next(cx)))
     } else {
-        button.opacity(DISABLED_OPACITY).on_press_nothing()
+        button.aria_disabled(true).opacity(DISABLED_OPACITY)
     }
 }

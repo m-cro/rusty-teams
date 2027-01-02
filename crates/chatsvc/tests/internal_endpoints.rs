@@ -36,6 +36,14 @@ const ALLOWED_PATHS: &[(&str, &str)] = &[
         "ui/base/src/task_dialog/sdk/nested_auth.rs",
         "name of the sign-in service, told to app pages",
     ),
+    (
+        "ui/base/src/task_dialog/deck_page.rs",
+        "Microsoft's script that draws a PowerPoint Live deck",
+    ),
+    (
+        "graph/src/decks.rs",
+        "check of the PowerPoint viewer's host",
+    ),
     ("core/src/links.rs", "link classification"),
     ("ui/base/src/open_link.rs", "document links for Open in"),
     ("core/src/meeting_join.rs", "meeting join link parsing"),
@@ -88,6 +96,7 @@ const ALLOWED_PATHS: &[(&str, &str)] = &[
     ("app/src/views/app_page_tests.rs", "test fixture"),
     ("app/src/views/calls_page_speech_tests.rs", "test fixture"),
     ("app/src/views/chat_list_menu_tests.rs", "test fixture"),
+    ("app/src/views/composer_key_tests.rs", "test fixture"),
     (
         "ui/conversation/src/views/conversation/chat_call_tests.rs",
         "test fixture",

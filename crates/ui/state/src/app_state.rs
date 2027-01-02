@@ -361,8 +361,9 @@ pub struct AppState {
     /// Bumped when a personal session is withdrawn, so an old realtime receiver cannot apply later.
     pub(crate) personal_realtime_generation: u64,
     personal_activity: Option<crate::backend::PersonalActivity>,
-    personal_sync_wake: Option<Arc<tokio::sync::Notify>>,
+    personal_sync_wake: Option<Arc<crate::personal_sync::SyncWake>>,
     pub(crate) personal_presence: crate::own_status::PersonalPresence,
+    pub(crate) status_changes: crate::own_status::StatusChanges,
     /// Receipts awaiting the personal transport; retried on the next open or session reconnect.
     pub(crate) pending_receipts: Arc<Mutex<HashMap<String, String>>>,
     /// Per-chat lock so personal read and mark-unread writes cannot interleave on the server.
@@ -483,6 +484,9 @@ pub struct AppState {
     pub(crate) keep_unread: HashSet<String>,
     /// The chats with a request to mark them as unread on its way.
     pub(crate) unread_marks: HashMap<String, crate::chat_actions::UnreadMark>,
+    /// The channels whose notifications are being saved.
+    pub(crate) channel_notification_saves:
+        HashMap<String, crate::newest_save::NewestSave<store::ChannelNotifications>>,
     /// The chats with a request to mute or unmute them on its way.
     pub(crate) mute_writes: HashMap<String, crate::chat_actions::MuteWrite>,
     /// The main window shows a page such as the calendar in place of the selected conversation.
@@ -703,6 +707,7 @@ pub struct AppState {
     /// The breakout rooms of the organizer are open beside the call.
     pub breakout_panel: Option<AnyView>,
     pub meeting_apps: crate::call::meeting_apps::MeetingApps,
+    pub decks: crate::call::deck::Decks,
     pub rings: Rings,
     pub live_meetings: HashMap<String, LiveMeeting>,
     pub(crate) live_session: Option<Arc<session::Session>>,
@@ -1049,6 +1054,7 @@ impl AppState {
             personal_activity: None,
             personal_sync_wake: None,
             personal_presence: Default::default(),
+            status_changes: Default::default(),
             pending_receipts: Arc::new(Mutex::new(HashMap::new())),
             personal_mark_turns: Arc::new(Mutex::new(HashMap::new())),
             mute_turns: Arc::new(Mutex::new(HashMap::new())),
@@ -1129,6 +1135,7 @@ impl AppState {
             followed_changes: Vec::new(),
             keep_unread: HashSet::new(),
             unread_marks: HashMap::new(),
+            channel_notification_saves: HashMap::new(),
             mute_writes: HashMap::new(),
             conversation_covered: false,
             restorable_deletes,
@@ -1327,6 +1334,7 @@ impl AppState {
             transcript_panel: None,
             breakout_panel: None,
             meeting_apps: Default::default(),
+            decks: Default::default(),
             rings: Rings::default(),
             live_meetings: HashMap::new(),
             live_session: None,
@@ -2628,6 +2636,11 @@ impl AppState {
                     raw_kind,
                     raw_activity,
                 );
+                let kind = own_user_id
+                    .as_ref()
+                    .filter(|own| *own == user_id)
+                    .and_then(|_| self.chosen_presence())
+                    .unwrap_or(kind);
                 let activity_changed = self.directory.set_activity(user_id, activity);
                 let previous = self.directory.presence_of(user_id);
                 // After a failed read, only a different value shows that the engine heard of them.
@@ -2683,6 +2696,10 @@ impl AppState {
                 activity,
                 update.out_of_office,
             );
+            let kind = (self.directory.me.as_ref())
+                .filter(|me| me.user_id == update.user_id)
+                .and_then(|_| self.chosen_presence())
+                .unwrap_or(kind);
             let activity_changed = self.directory.set_activity(&update.user_id, activity);
             let presence_changed = self.directory.set_presence(&update.user_id, kind);
             if activity_changed || presence_changed {
@@ -2993,7 +3010,7 @@ impl AppState {
                     {
                         let _ = this.update(cx, |state, _| {
                             if let Some(wake) = &state.personal_sync_wake {
-                                wake.notify_one();
+                                wake.for_message(&message);
                             }
                         });
                     }
@@ -3003,7 +3020,7 @@ impl AppState {
                         if status.kind == StatusKind::MessageLoss {
                             let _ = this.update(cx, |state, _| {
                                 if let Some(wake) = &state.personal_sync_wake {
-                                    wake.notify_one();
+                                    wake.after_loss();
                                 }
                             });
                         }

@@ -25,6 +25,7 @@ impl ConversationView {
         }
         let conversation_id = self.conversation_id()?;
         let notice = self.app.read(cx).absence_notice(&conversation_id)?;
+        let app = self.app.clone();
         Some(
             h_flex()
                 .flex_none()
@@ -50,23 +51,23 @@ impl ConversationView {
                 .child(
                     div()
                         .id("absence-notice-close")
-                        .button_named(tr("common.close"))
                         .size(px(CLOSE_SIZE))
                         .flex_none()
                         .flex()
                         .items_center()
                         .justify_center()
                         .rounded(px(6.))
-                        .tab_stop_with_ring_inside()
                         .cursor_pointer()
                         .hover(|button| button.bg(theme::row_hover()))
                         .child(icon(IconName::Close, 18., theme::text_muted()))
-                        .on_press(cx.listener(move |this, event, window, cx| {
-                            // The button with the keyboard goes.
-                            if matches!(event, ClickEvent::Keyboard(_)) {
-                                this.focus_composer(window, cx);
+                        .button_named(tr("common.close"))
+                        .tab_stop_with_ring_inside()
+                        .on_last_press(cx.listener(move |this, had_keyboard, window, cx| {
+                            if *had_keyboard {
+                                this.composer
+                                    .update(cx, |composer, cx| composer.focus(window, cx));
                             }
-                            this.app.update(cx, |state, cx| {
+                            app.update(cx, |state, cx| {
                                 state.dismiss_absence_notice(&conversation_id, cx)
                             });
                         })),
