@@ -343,6 +343,8 @@ pub struct AppState {
     presence_refresh_task: Option<Task<()>>,
     /// Personal Teams Free page-fetch session (ADR 0031); set once personal sync connects.
     pub personal_session: Option<session::Session>,
+    /// Held while account settings are read or saved. Chat settings and sounds are kept in one
+    /// property, which is read, changed and written back.
     pub(crate) account_settings_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     skin_tone_save_generation: u64,
     skin_tone_saves_in_flight: usize,

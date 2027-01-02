@@ -128,6 +128,12 @@ pub fn shown_receipt(settings: &ChatAccountSettings, receipt: Receipt) -> Receip
     }
 }
 
+/// Where the settings of the account are kept.
+enum SettingsAccount {
+    Work(std::sync::Arc<crate::backend::Engine>),
+    Personal(session::Session),
+}
+
 impl AppState {
     pub fn account_chat_settings(&self) -> ChatAccountSettings {
         self.chat_settings.settings()
@@ -226,18 +232,14 @@ impl AppState {
             self.raise_notice(app_base::ui_locale::tr("state.read_only.chat"), None, cx);
             return;
         }
-        enum Target {
-            Work(std::sync::Arc<crate::backend::Engine>),
-            Personal(session::Session),
-        }
         let target = if self.engine.is_none()
             && !self.mode.demo
             && let Some(session) = self.personal_session.clone()
         {
-            Target::Personal(session)
+            SettingsAccount::Personal(session)
         } else {
             match self.chat_action_engine(cx) {
-                Some(Some(engine)) => Target::Work(engine),
+                Some(Some(engine)) => SettingsAccount::Work(engine),
                 Some(None) => {
                     let mut updated = self.chat_settings.clone();
                     updated.apply(change);
@@ -261,7 +263,7 @@ impl AppState {
         self.apply_chat_settings(updated, cx);
         // Live Teams Free web (`teams.live.com/v2/`) keeps messageDensity client-side
         // without sending a PUT to users/ME/properties.
-        if matches!(target, Target::Personal(_))
+        if matches!(target, SettingsAccount::Personal(_))
             && matches!(change, ChatSettingChange::MessageDensity(_))
         {
             self.confirmed_chat_settings
@@ -279,8 +281,8 @@ impl AppState {
             async move {
                 let _guard = settings_lock.lock().await;
                 match target {
-                    Target::Work(engine) => engine.save_chat_setting(change).await,
-                    Target::Personal(session) => {
+                    SettingsAccount::Work(engine) => engine.save_chat_setting(change).await,
+                    SettingsAccount::Personal(session) => {
                         chatsvc::ChatSettingsClient::for_personal(&session)
                             .write(change)
                             .await
@@ -289,9 +291,7 @@ impl AppState {
                 }
             },
             move |state, cx| {
-                if let Some(count) = state.chat_setting_in_flight.get_mut(property_key) {
-                    *count = count.saturating_sub(1);
-                }
+                state.chat_setting_answered(property_key);
                 if state.chat_setting_generations.get(property_key).copied() == Some(generation) {
                     let confirmed = state
                         .confirmed_chat_settings
@@ -304,9 +304,7 @@ impl AppState {
                 }
             },
             move |state, server_document, cx| {
-                if let Some(count) = state.chat_setting_in_flight.get_mut(property_key) {
-                    *count = count.saturating_sub(1);
-                }
+                state.chat_setting_answered(property_key);
                 state
                     .chat_setting_completions
                     .entry(property_key)
@@ -324,6 +322,12 @@ impl AppState {
             },
             cx,
         );
+    }
+
+    fn chat_setting_answered(&mut self, property_key: &str) {
+        if let Some(count) = self.chat_setting_in_flight.get_mut(property_key) {
+            *count = count.saturating_sub(1);
+        }
     }
 
     fn apply_chat_settings(&mut self, document: ChatSettingsDocument, cx: &mut Context<Self>) {
