@@ -31,7 +31,6 @@ use crate::rows::{custom_emoji_image, reaction_glyph};
 use crate::theme;
 use crate::views::image_memory::bounded;
 
-/// Screen readers have words for the standard ones.
 const PICKER_QUICK: [&str; 6] = [
     "\u{1F44D}",
     "\u{2764}",
