@@ -29,13 +29,14 @@ use app_base::regional;
 use app_base::runtime;
 use state::{
     app_state, backend, caldav_credentials, caldav_sync, call, demo, external_browser,
-    google_calendar_sync, google_oauth_client, notice,
+    google_calendar_sync, google_oauth_client, newest_save, notice,
 };
 
 use crate::app_state::{AppEvent, AppState, CalendarRequest, Mode};
 use crate::backend::Engine;
 use crate::call::CallLauncher;
-use crate::call::calendar_prefs::{CalendarPrefs, load_calendar_prefs};
+use crate::call::calendar_prefs::{CalendarPrefs, WorkHours, load_calendar_prefs};
+use crate::newest_save::NewestSave;
 use crate::people_calendars::PeopleCalendars;
 use crate::week::CalendarWeek;
 
@@ -84,6 +85,7 @@ pub struct CalendarState {
     calendar_changes_ended: HashMap<String, u64>,
     /// A mailbox setting (work hours, shorten events, categories) failed to load; read them again once online.
     mailbox_settings_failed: bool,
+    work_hours_save: NewestSave<WorkHours>,
     /// Bumped when the hour grid should align to local «now» (open / Today / day-week span).
     pub calendar_scroll_to_now: u64,
     _requests: Subscription,
@@ -161,6 +163,7 @@ impl CalendarState {
             calendar_changes_in_flight: HashSet::new(),
             calendar_changes_ended: HashMap::new(),
             mailbox_settings_failed: false,
+            work_hours_save: NewestSave::default(),
             calendar_scroll_to_now: 0,
             _requests: requests,
         };

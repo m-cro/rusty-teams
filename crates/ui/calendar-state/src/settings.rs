@@ -10,6 +10,7 @@ use graph::MailboxWorkingHours;
 
 use crate::CalendarState;
 use crate::call::calendar_prefs::{CalendarPrefs, WorkHours, save_calendar_prefs};
+use crate::newest_save::AfterSave;
 
 /// The color preset of the event's first category that has one, as Outlook and Teams paint it.
 pub fn category_preset(event: &CalendarEvent, presets: &HashMap<String, u8>) -> Option<u8> {
@@ -151,6 +152,7 @@ impl CalendarState {
         else {
             return;
         };
+        let hours_at_start = self.calendar_prefs.work_hours.clone();
         let receiver =
             crate::runtime::spawn(async move { engine.remote().mailbox_settings().await });
         cx.spawn(async move |this, cx| {
@@ -161,7 +163,13 @@ impl CalendarState {
                 Ok(mailbox) => {
                     if let Some(hours) = &mailbox.working_hours {
                         state.mailbox_time_zone = hours.time_zone.clone();
-                        let work_hours = work_hours_from(hours);
+                        let shown = &state.calendar_prefs.work_hours;
+                        // The answer can be older than hours that were chosen meanwhile.
+                        let work_hours =
+                            match state.work_hours_save.is_running() || *shown != hours_at_start {
+                                true => shown.clone(),
+                                false => work_hours_from(hours),
+                            };
                         let locale = hours.locale.clone();
                         let prefs = &state.calendar_prefs;
                         if work_hours != prefs.work_hours || locale != prefs.mailbox_locale {
@@ -209,12 +217,17 @@ impl CalendarState {
         if self.mode.demo {
             return;
         }
+        if self.work_hours_save.start(previous) {
+            self.send_work_hours(hours, cx);
+        }
+    }
+
+    fn send_work_hours(&mut self, hours: WorkHours, cx: &mut Context<Self>) {
         let Some(engine) = self.engine(cx) else {
-            self.revert_work_hours(previous, "no session".to_owned(), cx);
-            return;
+            return self.work_hours_sent(hours, Some("no session".to_owned()), cx);
         };
         let mailbox = MailboxWorkingHours {
-            days: hours.days,
+            days: hours.days.clone(),
             start: hours.start,
             end: hours.end,
             time_zone: self.mailbox_time_zone.clone(),
@@ -226,14 +239,27 @@ impl CalendarState {
             let result = receiver
                 .await
                 .unwrap_or_else(|_| Err(graph::Error::Decode("mailbox task cancelled".into())));
-            this.update(cx, |state, cx| {
-                if let Err(error) = result {
-                    state.revert_work_hours(previous, error.to_string(), cx);
-                }
-            })
-            .ok();
+            let failure = result.err().map(|error| error.to_string());
+            this.update(cx, |state, cx| state.work_hours_sent(hours, failure, cx))
+                .ok();
         })
         .detach();
+    }
+
+    fn work_hours_sent(
+        &mut self,
+        sent: WorkHours,
+        failure: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let newest = self.calendar_prefs.work_hours.clone();
+        match (self.work_hours_save).finish(sent, failure.is_none(), &newest) {
+            AfterSave::Done => {}
+            AfterSave::SendNewest => self.send_work_hours(newest, cx),
+            AfterSave::GoBack(saved) => {
+                self.revert_work_hours(saved, failure.unwrap_or_default(), cx)
+            }
+        }
     }
 
     fn revert_work_hours(&mut self, previous: WorkHours, error: String, cx: &mut Context<Self>) {
@@ -388,6 +414,30 @@ mod tests {
         });
         assert!(app_state.read_with(cx, |state, _| state.notice.is_some()));
         assert_eq!(load_calendar_prefs(&store).work_hours, WorkHours::default());
+    }
+
+    #[gpui_kit::test]
+    fn hours_chosen_during_a_save_go_out_after_it(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let (_app_state, app) = calendar_with(store, Mode::default(), cx);
+        let without = |day| {
+            let mut hours = WorkHours::default();
+            hours.days.retain(|other| *other != day);
+            hours
+        };
+        let (first, second) = (without(Weekday::Fri), without(Weekday::Mon));
+        app.update(cx, |state, cx| {
+            // The first choice is on its way.
+            assert!(state.work_hours_save.start(WorkHours::default()));
+            state.calendar_prefs.work_hours = first.clone();
+            state.set_work_hours(second.clone(), cx);
+            assert_eq!(state.calendar_prefs.work_hours, second);
+            // Teams has it, and the second goes out, which fails without a session.
+            state.work_hours_sent(first.clone(), None, cx);
+            assert_eq!(state.calendar_prefs.work_hours, first);
+            assert!(!state.work_hours_save.is_running());
+        });
     }
 
     #[gpui_kit::test]
