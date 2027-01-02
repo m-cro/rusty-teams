@@ -3572,22 +3572,41 @@ two https://c.d"
                 composer.set_conversation("a", window, cx);
             })
         });
+        let open_menu = |typist: &mut Typist<'_>| {
+            typist.act(|window, cx| {
+                composer.update(cx, |composer, cx| composer.open_schedule_menu(cx));
+                window.render_frame(cx);
+            });
+            goes_to(typist, "f20")
+        };
+        let blocked = open_menu(&mut typist);
+        assert!(blocked.contains("Nothing to schedule yet"), "{blocked}");
+        assert!(goes_to(&mut typist, "escape").starts_with("Type a message"));
+
         typist.type_text("ab");
-        press_button(&mut typist, "Actions and apps");
-        let first = presses(&mut typist, "enter");
+        press_button(&mut typist, "Attach file");
+        typist.act(|window, cx| {
+            window.dispatch_action(Box::new(crate::views::actions::ScheduleSend), cx)
+        });
+        let first = goes_to(&mut typist, "f20");
+        assert!(!typist.cx.read(|cx| composer.read(cx).attach_menu.open));
         assert_eq!(goes_to(&mut typist, "up"), "Custom...");
         assert_eq!(goes_to(&mut typist, "tab"), first);
+        assert!(goes_to(&mut typist, "escape").starts_with("Type a message"));
+
+        assert_eq!(open_menu(&mut typist), "Schedule send");
+        assert_eq!(presses(&mut typist, "enter"), first);
         goes_to(&mut typist, "up");
-        let time = presses(&mut typist, "enter");
-        assert_eq!(time, "Time");
+        assert_eq!(presses(&mut typist, "enter"), "Time");
         let last_day = goes_to(&mut typist, "shift-tab");
-        assert!(
-            !last_day.is_empty() && last_day != "Custom...",
-            "{last_day}"
-        );
+        assert!(last_day.contains(", "), "{last_day}");
         assert_eq!(presses(&mut typist, "space"), last_day);
-        assert_eq!(goes_to(&mut typist, "tab"), "Time");
-        // The hours and the minutes, then the button.
+        let chosen = |typist: &Typist<'_>| typist.cx.read(|cx| composer.read(cx).chosen_day());
+        let day = chosen(&typist);
+        while goes_to(&mut typist, "up") != "Custom..." {}
+        assert_eq!(presses(&mut typist, "enter"), "Time");
+        assert_eq!(chosen(&typist), day);
+        // The time field has a stop for each of its parts.
         let mut stop = "Time".to_owned();
         for _ in 0..4 {
             if stop == "Time" {
@@ -3595,15 +3614,6 @@ two https://c.d"
             }
         }
         assert_eq!(stop, "Schedule");
-        assert!(goes_to(&mut typist, "escape").starts_with("Type a message"));
-        assert!(!typist.cx.read(|cx| composer.read(cx).is_scheduling()));
-
-        typist.act(|window, cx| {
-            composer.update(cx, |composer, cx| composer.open_schedule_menu(cx));
-            window.render_frame(cx);
-        });
-        assert_eq!(goes_to(&mut typist, "f20"), "Schedule send");
-        assert_eq!(presses(&mut typist, "enter"), first);
         assert!(presses(&mut typist, "enter").starts_with("Type a message"));
         assert!(typist.cx.read(|cx| composer.read(cx).is_scheduling()));
     }

@@ -853,7 +853,12 @@ impl Render for Composer {
             .on_action(cx.listener(|this, _: &DeleteTable, window, cx| {
                 this.edit_table(TableEdit::DeleteTable, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ScheduleSend, _, cx| this.open_schedule_picker(cx)))
+            .on_action(cx.listener(|this, _: &ScheduleSend, window, cx| {
+                this.close_plus_menus(window, cx);
+                this.close_attach_menu(window, cx);
+                this.close_app_picker(window, cx);
+                this.open_schedule_picker(cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleFormatBar, window, cx| {
                 this.toggle_format_bar(window, cx)
             }))
@@ -1012,6 +1017,11 @@ impl Render for Composer {
                 } else if this.cell_has_focus(window, cx) {
                 } else if this.link_editor.is_some() {
                     this.apply_link(window, cx);
+                    cx.stop_propagation();
+                } else if this.schedule.is_some() {
+                    // The open menu, not the message.
+                    this.menu_keys.take_keyboard();
+                    cx.notify();
                     cx.stop_propagation();
                 } else if this.popup_row_is_highlighted() {
                     this.accept_popup(window, cx);
