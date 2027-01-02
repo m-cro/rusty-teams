@@ -201,6 +201,8 @@ pub fn demo_status() -> PresenceStatus {
 struct ShownAvailability {
     forced: Option<ForcedAvailability>,
     availability: String,
+    /// The colour of the own picture, for when the status was never read.
+    picture: PresenceKind,
 }
 
 impl ShownAvailability {
@@ -208,6 +210,7 @@ impl ShownAvailability {
         ShownAvailability {
             forced: status.forced,
             availability: status.availability.clone(),
+            picture: PresenceKind::Unknown,
         }
     }
 
@@ -223,6 +226,11 @@ pub(crate) struct StatusChanges {
     availability: LocalChange<ShownAvailability>,
     note: LocalChange<Option<StatusNote>>,
     work_location: LocalChange<Option<WorkLocation>>,
+}
+
+/// Clearing the location set for today brings back the planned one.
+fn is_planned_after_clearing(chosen: Option<WorkLocation>, read: Option<WorkLocation>) -> bool {
+    chosen.is_none() && read.is_some_and(|read| read.source != WorkLocationSource::Set)
 }
 
 impl StatusChanges {
@@ -242,7 +250,9 @@ impl StatusChanges {
         }
         self.note.read(note);
         let work_location = status.work_location;
-        if let Some(chosen) = self.work_location.newest() {
+        if let Some(chosen) = self.work_location.newest()
+            && !is_planned_after_clearing(*chosen, work_location)
+        {
             status.work_location = *chosen;
         }
         self.work_location.read(work_location);
@@ -369,7 +379,10 @@ impl AppState {
                 None => return,
             },
         };
-        let before = ShownAvailability::of(&self.own_status);
+        let before = ShownAvailability {
+            picture: self.own_presence_kind(),
+            ..ShownAvailability::of(&self.own_status)
+        };
         self.own_status = with_forced(&self.own_status, forced);
         if let Some(forced) = forced {
             let kind =
@@ -448,8 +461,12 @@ impl AppState {
         if let Some(saved) = self.status_changes.availability.finish(sent) {
             self.own_status.forced = saved.forced;
             self.own_status.availability = saved.availability;
-            let kind = crate::out_of_office::restored_own_presence_kind(&self.own_status)
-                .with_out_of_office(self.own_status.out_of_office);
+            let kind = if saved.forced.is_none() && self.own_status.availability.is_empty() {
+                saved.picture
+            } else {
+                crate::out_of_office::restored_own_presence_kind(&self.own_status)
+                    .with_out_of_office(self.own_status.out_of_office)
+            };
             self.show_own_presence(kind, cx);
         }
     }
@@ -463,6 +480,11 @@ impl AppState {
     }
 
     fn work_location_sent(&mut self, sent: Option<Option<WorkLocation>>, cx: &mut Context<Self>) {
+        let read = self.status_changes.work_location.saved().copied();
+        let sent = sent.map(|sent| match read {
+            Some(read) if is_planned_after_clearing(sent, read) => read,
+            _ => sent,
+        });
         if let Some(saved) = self.status_changes.work_location.finish(sent) {
             self.own_status.work_location = saved;
             cx.emit(AppEvent::Directory);
@@ -905,6 +927,61 @@ mod tests {
             state.availability_sent(Some(reset), cx);
             state.availability_sent(None, cx);
             assert_eq!(state.own_status, super::demo_status());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_own_picture_follows_what_was_chosen_and_goes_back(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(store::Store::open_in_memory().unwrap());
+        let engine = test_engine(store.clone());
+        let app = cx.new(|_| AppState::new(store, Mode::default()));
+        app.update(cx, |state, cx| {
+            state.engine = Some(engine);
+            state.directory.me = Some(crate::data::Person {
+                user_id: "me".into(),
+                display_name: "Me".into(),
+            });
+            state
+                .directory
+                .set_presence("me", PresenceKind::DoNotDisturb);
+            state.set_own_availability(Some(busy()), cx);
+            assert_eq!(state.own_presence_kind(), PresenceKind::Busy);
+            state.availability_sent(None, cx);
+            assert_eq!(state.own_presence_kind(), PresenceKind::DoNotDisturb);
+
+            state.own_status = super::demo_status();
+            state.set_own_availability(Some(busy()), cx);
+            state.availability_sent(None, cx);
+            assert_eq!(state.own_presence_kind(), PresenceKind::Available);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn clearing_the_work_location_shows_the_planned_one(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(store::Store::open_in_memory().unwrap());
+        let engine = test_engine(store.clone());
+        let app = cx.new(|_| AppState::new(store, Mode::default()));
+        app.update(cx, |state, cx| {
+            state.engine = Some(engine);
+            let planned = Some(WorkLocation {
+                kind: WorkLocationKind::Office,
+                source: WorkLocationSource::Scheduled,
+            });
+            state.set_own_work_location(None, cx);
+            state.set_own_work_location(Some(WorkLocationKind::Remote), cx);
+            state.apply_own_status(
+                PresenceStatus {
+                    work_location: planned,
+                    ..super::demo_status()
+                },
+                cx,
+            );
+            assert_ne!(state.own_status.work_location, planned);
+            state.work_location_sent(Some(None), cx);
+            state.work_location_sent(None, cx);
+            assert_eq!(state.own_status.work_location, planned);
         });
     }
 
