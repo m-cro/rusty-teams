@@ -370,6 +370,10 @@ impl ChatTarget {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The cross of a chosen person has keys of its own.
+        if !self.input.focus_handle(cx).is_focused(window) {
+            return;
+        }
         let delta = match event.keystroke.key.as_str() {
             "down" => 1,
             "up" => -1,

@@ -17,7 +17,8 @@ use std::ops::Range;
 
 use teams_core::{MentionCandidate, StatusMention, StatusNote, note_parts};
 
-use super::widgets::symbol;
+use super::out_of_office_dialog::open_out_of_office_dialog;
+use super::widgets::{icon, symbol};
 use crate::app_state::AppState;
 use crate::i18n::tr;
 use crate::own_status::{NOTE_DURATIONS, NOTE_LIMIT, NoteDuration};
@@ -739,6 +740,8 @@ impl Render for StatusMessageDialog {
             .child(
                 v_flex()
                     .id("status-message-card")
+                    .role(Role::Dialog)
+                    .aria_label(tr("status_menu.set_status_message"))
                     .w(px(CARD_WIDTH))
                     .max_w(relative(1.))
                     .max_h(relative(1.))
@@ -749,6 +752,8 @@ impl Render for StatusMessageDialog {
                     .occlude()
                     .debug_selector(|| "status-message-card".into())
                     .capture_key_down(cx.listener(Self::on_key_down))
+                    // A click between the controls leaves the keyboard where it is.
+                    .on_any_mouse_down(|_, window, _| window.prevent_default())
                     .child(top_content)
                     .when(can_schedule_out_of_office, |card| {
                         card.child(div().w_full().h(px(1.)).bg(theme::border()))
@@ -769,17 +774,13 @@ impl Render for StatusMessageDialog {
                                         .text_size(theme::text_label())
                                         .text_color(theme::text())
                                         .hover(|row| row.bg(theme::popup_hover()))
-                                        .child(super::widgets::icon(
-                                            IconName::Calendar,
-                                            15.,
-                                            theme::text_soft(),
-                                        ))
+                                        .child(icon(IconName::Calendar, 15., theme::text_soft()))
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .child(tr("status.schedule_out_of_office")),
                                         )
-                                        .child(super::widgets::icon(
+                                        .child(icon(
                                             IconName::ChevronRight,
                                             14.,
                                             theme::text_muted(),
@@ -788,10 +789,8 @@ impl Render for StatusMessageDialog {
                                             let app = this.app.clone();
                                             cx.emit(StatusMessageDialogEvent::Close);
                                             window.defer(cx, move |window, cx| {
-                                            super::out_of_office_dialog::open_out_of_office_dialog(
-                                                app, window, cx,
-                                            );
-                                        });
+                                                open_out_of_office_dialog(app, window, cx)
+                                            });
                                         })),
                                 ),
                             )
@@ -813,14 +812,15 @@ mod tests {
     use gpui_kit::component::button::Button;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AnyWindowHandle, AppContext as _, Context, Entity, IntoElement, Keystroke,
-        ParentElement as _, Render, Styled as _, TestAppContext, Window, WindowOptions, div,
+        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+        TestAppContext, Window, WindowOptions, div,
     };
     use store::Store;
     use teams_core::StatusMention;
 
     use crate::app_state::{AppState, Mode};
     use crate::i18n::tr;
+    use app_widgets::test_support::tab_round;
 
     /// The dialog over a window with a button of its own.
     struct Behind(Entity<StatusMessageDialog>);
@@ -832,32 +832,6 @@ mod tests {
                 .child(Button::new("behind").label("Behind"))
                 .child(self.0.clone())
         }
-    }
-
-    /// The names of the controls that the Tab key goes to, until it comes round.
-    fn tab_round(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
-        let mut names: Vec<String> = Vec::new();
-        cx.update_window(window, |_, window, _| window.activate_a11y_for_test())
-            .unwrap();
-        for _ in 0..20 {
-            let name = cx
-                .update_window(window, |_, window, cx| {
-                    window.dispatch_keystroke(Keystroke::parse("tab").unwrap(), cx);
-                    window.render_frame(cx);
-                    window.render_frame(cx);
-                    let tree = window.debug_a11y_tree_json().unwrap();
-                    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
-                    let focused = tree["gpui_focus"].as_str().unwrap_or_default();
-                    let label = &tree["nodes"][focused]["aria"]["label"];
-                    label.as_str().unwrap_or_default().to_owned()
-                })
-                .unwrap();
-            if names.first() == Some(&name) {
-                break;
-            }
-            names.push(name);
-        }
-        names
     }
 
     #[gpui_kit::test]

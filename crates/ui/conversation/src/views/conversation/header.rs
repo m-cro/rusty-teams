@@ -682,7 +682,13 @@ impl ConversationView {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme::accent_text())
             .hover(|button| button.bg(theme::row_hover()))
-            .on_press(cx.listener(|this, _, _, cx| this.back_to_threads(cx)))
+            .on_press(cx.listener(|this, event, window, cx| {
+                this.back_to_threads(cx);
+                // The button with the keyboard goes.
+                if matches!(event, ClickEvent::Keyboard(_)) {
+                    this.take_focus(window, cx);
+                }
+            }))
             .child(icon(IconName::ChevronLeft, 18., theme::accent_text()))
             .map(|button| {
                 if narrow {

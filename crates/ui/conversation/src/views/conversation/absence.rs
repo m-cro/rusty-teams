@@ -19,13 +19,12 @@ const CLOSE_SIZE: f32 = 28.;
 const NOTICE_TINT: f32 = 0.18;
 
 impl ConversationView {
-    pub(super) fn render_absence_notice(&self, cx: &App) -> Option<AnyElement> {
+    pub(super) fn render_absence_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.draft_active {
             return None;
         }
         let conversation_id = self.conversation_id()?;
         let notice = self.app.read(cx).absence_notice(&conversation_id)?;
-        let app = self.app.clone();
         Some(
             h_flex()
                 .flex_none()
@@ -62,11 +61,15 @@ impl ConversationView {
                         .cursor_pointer()
                         .hover(|button| button.bg(theme::row_hover()))
                         .child(icon(IconName::Close, 18., theme::text_muted()))
-                        .on_press(move |_, _, cx| {
-                            app.update(cx, |state, cx| {
+                        .on_press(cx.listener(move |this, event, window, cx| {
+                            // The button with the keyboard goes.
+                            if matches!(event, ClickEvent::Keyboard(_)) {
+                                this.focus_composer(window, cx);
+                            }
+                            this.app.update(cx, |state, cx| {
                                 state.dismiss_absence_notice(&conversation_id, cx)
                             });
-                        }),
+                        })),
                 )
                 .into_any_element(),
         )

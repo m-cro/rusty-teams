@@ -117,7 +117,7 @@ impl ForwardDialog {
     ) {
         // Enter can still be held from picking the chat.
         if matches!(event, InputEvent::PressEnter { .. }) && !window.key_is_held() {
-            self.send(cx);
+            self.send(window, cx);
         }
     }
 
@@ -135,6 +135,13 @@ impl ForwardDialog {
         }
     }
 
+    /// The button with the keyboard does nothing while the message is sent.
+    fn keep_keyboard(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.comment.focus_handle(cx).is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
+    }
+
     /// Teams refuses to forward files to other organizations.
     fn files_refused(&self, cx: &App) -> bool {
         let ForwardRequest::Messages(source) = &self.request else {
@@ -145,7 +152,7 @@ impl ForwardDialog {
             && self.target.read(cx).reaches_outside(cx)
     }
 
-    fn send(&mut self, cx: &mut Context<Self>) {
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sending || self.files_refused(cx) {
             return;
         }
@@ -169,6 +176,7 @@ impl ForwardDialog {
         let Some(engine) = state.engine.clone() else {
             match destination {
                 Destination::Existing(target) if state.personal_session.is_some() => {
+                    self.keep_keyboard(window, cx);
                     self.send_personal(target, comment, notice, cx);
                 }
                 Destination::New(_) if state.personal_session.is_some() => {
@@ -193,6 +201,7 @@ impl ForwardDialog {
             }
             return;
         };
+        self.keep_keyboard(window, cx);
         self.sending = true;
         self.error = None;
         let request = self.request.clone();
@@ -321,14 +330,18 @@ impl ForwardDialog {
         cx.notify();
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> Div {
-        let (title, subtitle) = match &self.request {
+    fn words(&self) -> (&'static str, &'static str) {
+        match &self.request {
             ForwardRequest::Messages(_) => ("forward.title", "forward.subtitle"),
             ForwardRequest::Recap(recap) if recap.can_grant => {
                 ("recap.share", "recap.share_subtitle")
             }
             ForwardRequest::Recap(_) => ("recap.share", "recap.share_link_only"),
-        };
+        }
+    }
+
+    fn header(&self, cx: &mut Context<Self>) -> Div {
+        let (title, subtitle) = self.words();
         h_flex()
             .w_full()
             .items_center()
@@ -399,7 +412,7 @@ impl ForwardDialog {
                 .tab_stop_with_ring_inside()
                 .cursor_pointer()
                 .hover(|button| button.bg(theme::accent_text()))
-                .on_press(cx.listener(|this, _, _, cx| this.send(cx)))
+                .on_press(cx.listener(|this, _, window, cx| this.send(window, cx)))
         } else {
             button.opacity(DISABLED_OPACITY).on_press_nothing()
         }
@@ -539,6 +552,8 @@ impl Render for ForwardDialog {
             .child(
                 v_flex()
                     .id("forward-card")
+                    .role(Role::Dialog)
+                    .aria_label(tr(self.words().0))
                     .debug_selector(|| FORWARD_CARD_TAG.into())
                     .w(px(CARD_WIDTH))
                     .max_w(relative(1.))
@@ -551,6 +566,8 @@ impl Render for ForwardDialog {
                     .text_color(theme::text())
                     .occlude()
                     .on_key_down(cx.listener(Self::on_key_down))
+                    // A click between the controls leaves the keyboard where it is.
+                    .on_any_mouse_down(|_, window, _| window.prevent_default())
                     .child(self.header(cx))
                     .child(self.target.clone())
                     .when(to_group && !is_recap, |card| {
@@ -594,8 +611,8 @@ mod tests {
     use gpui_kit::component::button::Button;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AnyWindowHandle, AppContext as _, Context, Entity, IntoElement, Keystroke,
-        ParentElement as _, Render, Styled as _, TestAppContext, Window, WindowOptions, div,
+        AppContext as _, Context, Entity, IntoElement, Keystroke, ParentElement as _, Render,
+        Styled as _, TestAppContext, Window, WindowOptions, div,
     };
     use store::Store;
 
@@ -604,6 +621,7 @@ mod tests {
     use crate::i18n::tr;
     use crate::message_actions::{ForwardItem, ForwardRequest, ForwardSource};
     use crate::views::switcher::{Candidate, CandidateAvatar};
+    use app_widgets::test_support::tab_round;
 
     /// The dialog over a window with a button of its own.
     struct Behind(Entity<ForwardDialog>);
@@ -615,32 +633,6 @@ mod tests {
                 .child(Button::new("behind").label("Behind"))
                 .child(self.0.clone())
         }
-    }
-
-    /// The names of the controls that the Tab key goes to, until it comes round.
-    fn tab_round(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
-        let mut names: Vec<String> = Vec::new();
-        cx.update_window(window, |_, window, _| window.activate_a11y_for_test())
-            .unwrap();
-        for _ in 0..20 {
-            let name = cx
-                .update_window(window, |_, window, cx| {
-                    window.dispatch_keystroke(Keystroke::parse("tab").unwrap(), cx);
-                    window.render_frame(cx);
-                    window.render_frame(cx);
-                    let tree = window.debug_a11y_tree_json().unwrap();
-                    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
-                    let focused = tree["gpui_focus"].as_str().unwrap_or_default();
-                    let label = &tree["nodes"][focused]["aria"]["label"];
-                    label.as_str().unwrap_or_default().to_owned()
-                })
-                .unwrap();
-            if names.first() == Some(&name) {
-                break;
-            }
-            names.push(name);
-        }
-        names
     }
 
     #[gpui_kit::test]
@@ -706,6 +698,25 @@ mod tests {
             names.iter().any(|name| name.contains("Release")),
             "{names:?}"
         );
+        assert!(!names.contains(&"Behind".to_owned()), "{names:?}");
+
+        // The button does nothing during the send, which never ends here.
+        cx.update_window(window, |_, window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                let store = dialog.app.read(cx).store.clone();
+                dialog.app.update(cx, |state, _| {
+                    state.engine = Some(crate::app_state::test_engine(store));
+                });
+                window.focus(&dialog.focus, cx);
+                dialog.send(window, cx);
+                assert!(dialog.sending);
+            });
+            window.render_frame(cx);
+            assert!(dialog.read(cx).focus.contains_focused(window, cx));
+        })
+        .unwrap();
+        let names = tab_round(window, cx);
+        assert!(!names.contains(&tr("forward.action")), "{names:?}");
         assert!(!names.contains(&"Behind".to_owned()), "{names:?}");
     }
 

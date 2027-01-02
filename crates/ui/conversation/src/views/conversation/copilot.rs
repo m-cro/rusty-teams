@@ -315,9 +315,15 @@ impl ConversationView {
                             .cursor_pointer()
                             .hover(|chip| chip.bg(theme::row_hover()))
                             .child(tr(prompt))
-                            .on_press(
-                                cx.listener(move |this, _, _, cx| this.ask_copilot(tr(prompt), cx)),
-                            )
+                            .on_press(cx.listener(move |this, event, window, cx| {
+                                this.ask_copilot(tr(prompt), cx);
+                                // The question with the keyboard goes.
+                                if matches!(event, ClickEvent::Keyboard(_))
+                                    && let Some(input) = &this.copilot.input
+                                {
+                                    input.update(cx, |input, cx| input.focus(window, cx));
+                                }
+                            }))
                     }));
             v_flex()
                 .flex_1()
