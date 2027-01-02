@@ -11,7 +11,7 @@ use teams_core::roster_event::{RosterChange, RosterEvent, SharedHistory, merge_m
 use crate::app_state::{AppState, NewChatStart, Selection, chat_title};
 use crate::data::existing_one_on_one;
 use crate::notice::{NoticeAction, short_error, truncated};
-use crate::saved_setting::{NameOfGroup, NotificationsOfChannel};
+use crate::saved_setting::{NameOfGroup, NotificationsOfChannel, SavedSetting as _};
 use crate::sidebar_model::{
     Section, SectionInput, Step, build_sections, next_chat_id, step_id, step_unread_id,
     visible_chat_ids,
@@ -537,7 +537,7 @@ impl AppState {
         self.run_chat_action(
             app_base::ui_locale::tr("state.label.accept_chat"),
             async move { engine.accept_chat(&chat_id, person_id.as_deref()).await },
-            move |state, cx| state.take_back(&chat.id, |now| now.request = chat.request, cx),
+            move |state, cx| state.change_chat(&chat.id, |now| now.request = chat.request, cx),
             move |state, cx| state.read_kept_unread(&accepted_id, cx),
             cx,
         );
@@ -617,7 +617,7 @@ impl AppState {
                 let Some((place, member)) = removed else {
                     return;
                 };
-                state.take_back(
+                state.change_chat(
                     &chat.id,
                     |now| {
                         if !now.members.iter().any(|one| one.user_id == member.user_id) {
@@ -673,9 +673,9 @@ impl AppState {
         );
     }
 
-    /// Undoes one change of a chat that Teams did not take. Anything else in the chat may have
-    /// changed while the request ran, and stays.
-    pub(crate) fn take_back(
+    /// Changes one thing of a chat, such as what Teams did not take. Anything else in the chat may
+    /// have changed while a request ran, and stays.
+    pub(crate) fn change_chat(
         &mut self,
         chat_id: &str,
         undo: impl FnOnce(&mut ChatRecord),
@@ -706,7 +706,7 @@ impl AppState {
                 chat.bots.push(agent);
             }
         };
-        self.take_back(chat_id, undo, cx);
+        self.change_chat(chat_id, undo, cx);
     }
 
     pub fn add_chat_members(
@@ -743,7 +743,7 @@ impl AppState {
                     .await
             },
             move |state, cx| {
-                state.take_back(
+                state.change_chat(
                     &chat.id,
                     |now| now.members.retain(|one| !added.contains(&one.user_id)),
                     cx,
@@ -838,11 +838,14 @@ impl AppState {
             return;
         };
         let topic = topic.trim().to_owned();
-        if topic == chat.title.trim() || chatsvc::topic_problem(&topic).is_some() {
+        let setting = NameOfGroup(chat_id.to_owned());
+        // While a name is saved, the one that shows can be older than the last choice.
+        let is_saving = setting.save(self).newest().is_some();
+        let is_same = topic == chat.title.trim() && !is_saving;
+        if is_same || chatsvc::topic_problem(&topic).is_some() {
             return;
         }
-        self.choose(NameOfGroup(chat_id.to_owned()), topic.clone(), cx);
-        if self.engine.is_none() && self.mode.demo && !self.mode.read_only {
+        if self.choose(setting, topic.clone(), cx) {
             let me = self.directory.me.as_ref();
             let event = RosterEvent {
                 change: RosterChange::Renamed,

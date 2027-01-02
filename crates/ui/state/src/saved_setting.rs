@@ -1,6 +1,7 @@
 //! Settings of the account that show at once and are saved one after the other: of several quick
 //! choices only the newest goes out, and a failure goes back to what Teams has.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -25,7 +26,8 @@ pub(crate) trait SavedSetting: Clone + 'static {
         engine: Arc<Engine>,
         value: Self::Value,
     ) -> impl Future<Output = teams_core::Result<()>> + Send + 'static;
-    /// The notice for a save that failed. Without an error it was cancelled.
+    /// The notice for a save that failed, which can write the reason to the log. Without an error
+    /// the save was cancelled.
     fn failure(
         &self,
         state: &AppState,
@@ -53,30 +55,32 @@ fn logged(state: &AppState, failure: String, error: Option<&teams_core::Error>) 
 }
 
 impl AppState {
+    /// Says whether it was changed here only, as in the demo.
     pub(crate) fn choose<S: SavedSetting>(
         &mut self,
         setting: S,
         wanted: S::Value,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(shown) = setting.shown(self) else {
-            return;
+            return false;
         };
         // The app can show an older choice for a moment, as the engine stores what it sent.
         let previous = setting.save(self).newest().cloned().unwrap_or(shown);
         if previous == wanted {
-            return;
+            return false;
         }
         let Some(engine_or_demo) = self.chat_action_engine(cx) else {
-            return;
+            return false;
         };
         setting.show(self, &wanted, cx);
         let Some(engine) = engine_or_demo else {
-            return;
+            return true;
         };
         if setting.save(self).start(previous, wanted.clone()) {
             self.send_setting(setting, engine, wanted, cx);
         }
+        false
     }
 
     fn send_setting<S: SavedSetting>(
@@ -90,22 +94,23 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
             this.update(cx, |state, cx| {
-                let after = setting
-                    .save(state)
-                    .finish(sent.clone(), matches!(answer, Ok(Ok(()))));
-                match after {
+                let worked = matches!(answer, Ok(Ok(())));
+                let shown = setting.shown(state).filter(|_| !worked);
+                let save = setting.save(state);
+                if let Some(shown) = shown {
+                    save.found(shown, &sent);
+                }
+                match save.finish(sent.clone(), worked) {
+                    // It shows, or something newer does.
+                    AfterSave::Done(_) => {}
                     // The engine has stored what it sent.
-                    AfterSave::Done(value) => setting.show(state, &value, cx),
                     AfterSave::SendNewest(newest) => {
                         setting.show(state, &newest, cx);
                         let engine = state.engine.clone().unwrap_or(engine);
                         state.send_setting(setting, engine, newest, cx);
                     }
                     AfterSave::GoBack(saved) => {
-                        // Something else can have changed it meanwhile.
-                        if setting.shown(state).as_ref() == Some(&sent) {
-                            setting.show(state, &saved, cx);
-                        }
+                        setting.show(state, &saved, cx);
                         let error = answer
                             .as_ref()
                             .ok()
@@ -280,7 +285,7 @@ impl SavedSetting for NameOfGroup {
     }
 
     fn show(&self, state: &mut AppState, value: &String, cx: &mut Context<AppState>) {
-        state.take_back(&self.0, |now| now.title = value.clone(), cx);
+        state.change_chat(&self.0, |now| now.title = value.clone(), cx);
     }
 
     fn send(
@@ -297,12 +302,13 @@ impl SavedSetting for NameOfGroup {
     }
 }
 
+/// The saves that run, by the id of the channel, team or group.
 #[derive(Default)]
 pub(crate) struct SettingSaves {
-    channel_notifications: std::collections::HashMap<String, NewestSave<ChannelNotifications>>,
-    channel_shown: std::collections::HashMap<String, NewestSave<bool>>,
-    team_shown: std::collections::HashMap<String, NewestSave<bool>>,
-    group_name: std::collections::HashMap<String, NewestSave<String>>,
+    channel_notifications: HashMap<String, NewestSave<ChannelNotifications>>,
+    channel_shown: HashMap<String, NewestSave<bool>>,
+    team_shown: HashMap<String, NewestSave<bool>>,
+    group_name: HashMap<String, NewestSave<String>>,
     default_reactions: NewestSave<Vec<String>>,
 }
 
@@ -320,22 +326,23 @@ mod tests {
     };
     use crate::app_state::{AppState, Mode, failing_test_engine};
 
-    /// Two quick choices, both refused.
+    /// Quick choices, all refused. The engine stores the first one, as if Teams had taken it.
     fn goes_back<S: SavedSetting>(
         cx: &mut TestAppContext,
         app: &Entity<AppState>,
         setting: S,
-        choices: [S::Value; 2],
+        choices: &[S::Value],
     ) where
         S::Value: std::fmt::Debug,
     {
-        let [first, second] = choices;
         let before = app.update(cx, |state, cx| {
             state.notice = None;
             let before = setting.shown(state).unwrap();
-            state.choose(setting.clone(), first.clone(), cx);
-            state.choose(setting.clone(), second.clone(), cx);
-            assert_eq!(setting.shown(state), Some(second));
+            for choice in choices {
+                state.choose(setting.clone(), choice.clone(), cx);
+                assert_eq!(setting.shown(state).as_ref(), Some(choice));
+            }
+            setting.show(state, &choices[0], cx);
             before
         });
         let end = Instant::now() + Duration::from_secs(10);
@@ -392,19 +399,20 @@ mod tests {
             cx,
             &app,
             NotificationsOfChannel("c1".into()),
-            [replies, off],
+            &[replies, off],
         );
         let notice = |cx: &mut TestAppContext| app.read_with(cx, |state, _| state.notice.is_some());
         assert!(notice(cx));
         let names = ["First".to_owned(), "Second".to_owned()];
-        goes_back(cx, &app, NameOfGroup("group".into()), names);
+        goes_back(cx, &app, NameOfGroup("group".into()), &names);
         assert!(notice(cx));
         let reactions = [vec!["heart".to_owned()], vec!["laugh".to_owned()]];
-        goes_back(cx, &app, DefaultReactions, reactions);
+        goes_back(cx, &app, DefaultReactions, &reactions);
         assert!(notice(cx));
-        goes_back(cx, &app, ChannelShown("c1".into()), [false, true]);
-        goes_back(cx, &app, TeamShown("t1".into()), [false, true]);
-        assert!(!notice(cx), "it is as it was chosen last");
+        goes_back(cx, &app, ChannelShown("c1".into()), &[false]);
+        assert!(notice(cx));
+        goes_back(cx, &app, TeamShown("t1".into()), &[false]);
+        assert!(notice(cx));
     }
 
     #[gpui_kit::test]
@@ -425,6 +433,7 @@ mod tests {
         app.update(cx, |state, cx| {
             state.engine = Some(engine);
             state.choose(setting.clone(), "Mine".into(), cx);
+            state.choose(setting.clone(), "Mine too".into(), cx);
             store.upsert_chats(&[group("Theirs")]).unwrap();
         });
         let end = Instant::now() + Duration::from_secs(10);

@@ -484,6 +484,7 @@ pub struct AppState {
     pub(crate) keep_unread: HashSet<String>,
     /// The chats with a request to mark them as unread on its way.
     pub(crate) unread_marks: HashMap<String, crate::chat_actions::UnreadMark>,
+    /// Settings that are being saved one value at a time.
     pub(crate) setting_saves: crate::saved_setting::SettingSaves,
     /// The chats with a request to mute or unmute them on its way.
     pub(crate) mute_writes: HashMap<String, crate::chat_actions::MuteWrite>,
