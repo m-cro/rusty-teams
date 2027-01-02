@@ -124,7 +124,7 @@ pub struct ImageViewer {
     notice: Option<String>,
     notice_serial: u64,
     focus_handle: FocusHandle,
-    /// Of the buttons for the previous and the next picture.
+    /// The keyboard focus of the previous and the next button.
     step_focus: [FocusHandle; 2],
     _observation: Subscription,
 }
@@ -251,14 +251,18 @@ pub(super) fn control_button(
                 .opacity(DISABLED_OPACITY)
                 .on_press_nothing()
                 .tab_index(0)
-                .tab_stop(false),
+                .tab_stop(false)
+                .on_any_mouse_down(|_, window, _| window.prevent_default()),
         })
-        // The viewer has keys of its own, such as Space for a video.
-        .on_key_down(|event, _, cx| {
-            if matches!(event.keystroke.key.as_str(), "space" | "enter") {
-                cx.stop_propagation();
-            }
-        })
+        .on_key_down(keep_press_keys)
+}
+
+/// For a button: the keys that press it must not act in the viewer as well, where Space plays a
+/// video.
+pub(super) fn keep_press_keys(event: &KeyDownEvent, _: &mut Window, cx: &mut App) {
+    if matches!(event.keystroke.key.as_str(), "space" | "enter") {
+        cx.stop_propagation();
+    }
 }
 
 pub(super) fn sender_heading(
@@ -868,7 +872,13 @@ impl ImageViewer {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.context_menu.is_some() {
+        if let Some(menu) = &self.context_menu {
+            // The Tab key can have left the menu, which then doesn't get its Escape.
+            let left = !menu.popup.focus_handle(cx).contains_focused(window, cx);
+            if left && event.keystroke.key == "escape" {
+                self.context_menu = None;
+                cx.notify();
+            }
             cx.stop_propagation();
             return;
         }
@@ -1389,8 +1399,11 @@ impl Render for ImageViewer {
         };
         let header = moves_window(self.header(layout, window, cx), window, cx);
         let footer = self.footer(window, cx);
+        let author = self.current().map(|item| item.author.clone());
         div()
             .id("image-viewer")
+            .role(Role::Dialog)
+            .when_some(author, |viewer, author| viewer.aria_label(author))
             .key_context("ImageViewer")
             .absolute()
             .top_0()
@@ -1425,7 +1438,12 @@ impl Render for ImageViewer {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.end_drag(cx)),
             )
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(ImageViewerEvent::Close)))
+            .on_click(cx.listener(|_, event, _, cx| {
+                // The keyboard comes here from a button that goes. Enter must not close then.
+                if !matches!(event, ClickEvent::Keyboard(_)) {
+                    cx.emit(ImageViewerEvent::Close);
+                }
+            }))
             .child(
                 div()
                     .absolute()
@@ -1464,6 +1482,28 @@ impl Render for ImageViewer {
     }
 }
 
+/// Presses the key, and tells the name of the control with the keyboard then.
+#[cfg(test)]
+pub(super) fn pressed(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) -> String {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update_window(window, |_, window, cx| {
+        window.activate_a11y_for_test();
+        window.render_frame(cx);
+        // A button is pressed when the key comes up.
+        let keystroke = Keystroke::parse(key).unwrap();
+        window.dispatch_keystroke(keystroke.clone(), cx);
+        window.dispatch_event(KeyUpEvent { keystroke }.to_platform_input(), cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let tree = window.debug_a11y_tree_json().unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let focused = tree["gpui_focus"].as_str().unwrap_or_default();
+        let label = &tree["nodes"][focused]["aria"]["label"];
+        label.as_str().unwrap_or_default().to_owned()
+    })
+    .unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{SIDE_PADDING, TRAFFIC_LIGHTS_INSET, header_left_padding};
@@ -1482,22 +1522,26 @@ mod tests {
 
         use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::{
-            AnyWindowHandle, AppContext as _, Bounds, ClipboardEntry, Entity, InputEvent as _,
-            KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
-            Point, TestAppContext, VisualTestContext, WindowBounds, WindowOptions, point, px, size,
+            AnyWindowHandle, AppContext as _, Bounds, ClipboardEntry, Context, Entity,
+            InputEvent as _, InteractiveElement as _, IntoElement, Keystroke, Modifiers,
+            MouseButton, MouseDownEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
+            Styled as _, TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions,
+            div, point, px, size,
         };
         use store::Store;
         use teams_core::{FileCard, FileKind, ImageRef};
 
         use super::super::{
             FOOTER_HEIGHT, HEADER_HEIGHT, IMAGE_VIEWER_BROWSER_TAG, IMAGE_VIEWER_BUTTONS_TAG,
-            IMAGE_VIEWER_DOWNLOAD_TAG, ImageViewer, ImageViewerEvent,
+            IMAGE_VIEWER_DOWNLOAD_TAG, ImageViewer, ImageViewerEvent, pressed,
         };
         use crate::app_state::{AppState, Mode};
         use crate::channel_files::DownloadSource;
         use crate::data::ImageEntry;
         use crate::i18n::tr;
         use crate::image_view_gallery::{GalleryItem, PictureFile, ViewerRequest};
+        use app_ui_kit::list_cursor::TabStop as _;
+        use app_ui_kit::spoken::SpokenControl as _;
 
         const URL: &str = "https://example.test/wide.png";
         const WINDOW: f32 = 400.;
@@ -1624,6 +1668,23 @@ mod tests {
             .unwrap()
         }
 
+        /// The viewer over something else that the Tab key could reach.
+        struct Page(Entity<ImageViewer>);
+
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .child(
+                        div()
+                            .id("behind")
+                            .button_named("Behind")
+                            .tab_stop_with_ring_inside(),
+                    )
+                    .child(self.0.clone())
+            }
+        }
+
         struct OpenedFile {
             handle: AnyWindowHandle,
             closes: Rc<Cell<usize>>,
@@ -1684,9 +1745,11 @@ mod tests {
                 });
                 let (handle, viewer) =
                     gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                        cx.new(|cx| ImageViewer::new(app, request, false, window, cx))
+                        let viewer = cx.new(|cx| ImageViewer::new(app, request, false, window, cx));
+                        cx.new(|_| Page(viewer))
                     })
                     .unwrap();
+                let viewer = viewer.read(cx).0.clone();
                 let counted = closes.clone();
                 cx.subscribe(&viewer, move |_, ImageViewerEvent::Close, _| {
                     counted.set(counted.get() + 1)
@@ -1706,24 +1769,8 @@ mod tests {
             cx.update(|cx| viewer.read(cx).shown_entry(cx)?.1.size)
         }
 
-        /// Presses the key, and tells the name of the control with the keyboard then.
         fn goes_to(cx: &mut TestAppContext, opened: &Opened, key: &str) -> String {
-            cx.update_window(opened.handle, |_, window, cx| {
-                window.activate_a11y_for_test();
-                window.render_frame(cx);
-                // A button is pressed when the key comes up.
-                let keystroke = Keystroke::parse(key).unwrap();
-                window.dispatch_keystroke(keystroke.clone(), cx);
-                window.dispatch_event(KeyUpEvent { keystroke }.to_platform_input(), cx);
-                window.render_frame(cx);
-                window.render_frame(cx);
-                let tree = window.debug_a11y_tree_json().unwrap();
-                let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
-                let focused = tree["gpui_focus"].as_str().unwrap_or_default();
-                let label = &tree["nodes"][focused]["aria"]["label"];
-                label.as_str().unwrap_or_default().to_owned()
-            })
-            .unwrap()
+            pressed(cx, opened.handle, key)
         }
 
         #[gpui_kit::test]
@@ -1740,7 +1787,9 @@ mod tests {
             goes_to(cx, &opened, "enter");
             let index = opened.viewer.read_with(cx, |viewer, _| viewer.index);
             assert_eq!(index, 1);
-            // That button is gone. The arrow and Escape still work.
+            // That button is gone. Once more does nothing, the arrow and Escape still work.
+            goes_to(cx, &opened, "enter");
+            assert_eq!(opened.closes.get(), 0);
             goes_to(cx, &opened, "left");
             let index = opened.viewer.read_with(cx, |viewer, _| viewer.index);
             assert_eq!(index, 0);
@@ -1756,11 +1805,31 @@ mod tests {
                 assert!(names.contains(&tr(name)), "{name}: {names:?}");
             }
             assert!(!names.contains(&String::new()), "{names:?}");
+            assert!(!names.contains(&"Behind".to_owned()), "{names:?}");
             goes_to(cx, &opened, "escape");
             assert_eq!(opened.closes.get(), 1);
-            while goes_to(cx, &opened, "tab") != tr("video_viewer.close") {}
+            let close = tr("video_viewer.close");
+            assert!((0..20).any(|_| goes_to(cx, &opened, "tab") == close));
             goes_to(cx, &opened, "enter");
             assert_eq!(opened.closes.get(), 2, "the button is pressed once");
+        }
+
+        #[gpui_kit::test]
+        fn escape_closes_the_menu_that_the_tab_key_left(cx: &mut TestAppContext) {
+            let opened = open(cx, false);
+            cx.update_window(opened.handle, |_, window, cx| {
+                opened.viewer.update(cx, |viewer, cx| {
+                    viewer.open_context_menu(point(px(200.), px(200.)), window, cx)
+                });
+            })
+            .unwrap();
+            goes_to(cx, &opened, "tab");
+            goes_to(cx, &opened, "escape");
+            let open = opened
+                .viewer
+                .read_with(cx, |viewer, _| viewer.context_menu.is_some());
+            assert!(!open);
+            assert_eq!(opened.closes.get(), 0);
         }
 
         #[gpui_kit::test]

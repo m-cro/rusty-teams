@@ -16,7 +16,7 @@ use image::{Frame, RgbaImage};
 use super::image_memory::bounded;
 use super::image_viewer::{
     BACKDROP, BUTTON_RADIUS, BUTTON_SIZE, DISABLED_OPACITY, HEADER_HEIGHT, SIDE_PADDING,
-    control_button, header_left_padding, sender_heading,
+    control_button, header_left_padding, keep_press_keys, sender_heading,
 };
 use super::shortcuts::ToggleCallFullscreen;
 use super::widgets::symbol;
@@ -451,7 +451,8 @@ impl VideoViewer {
                     .on_press(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.open_externally(cx);
-                    })),
+                    }))
+                    .on_key_down(keep_press_keys),
             )
             .into_any_element()
     }
@@ -560,14 +561,7 @@ impl VideoViewer {
                     .ok();
             });
         // The keys that press the focused button must not play or pause as well.
-        div()
-            .flex_none()
-            .on_key_down(|event, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "space" | "enter") {
-                    cx.stop_propagation();
-                }
-            })
-            .child(button)
+        div().flex_none().on_key_down(keep_press_keys).child(button)
     }
 
     fn footer(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -657,6 +651,8 @@ impl Render for VideoViewer {
         let footer = self.footer(window, cx);
         div()
             .id("video-viewer")
+            .role(Role::Dialog)
+            .aria_label(self.request.author.clone())
             .key_context("VideoViewer")
             .absolute()
             .top_0()
@@ -745,8 +741,10 @@ mod tests {
 
     use super::{DecodedFrame, VideoViewer, VideoViewerEvent, contain_scale, render_image};
     use crate::app_state::{AppState, Mode};
+    use crate::i18n::tr;
     use crate::image_view_gallery::VideoClipRequest;
     use crate::video_player::{self, PlaybackPhase};
+    use crate::views::image_viewer::pressed;
 
     fn clip_request(directory: &Path) -> VideoClipRequest {
         let path = directory.join("clip.avi");
@@ -788,6 +786,41 @@ mod tests {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[gpui_kit::test]
+    fn the_tab_key_reaches_the_buttons(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let request = clip_request(directory.path());
+        let (handle, viewer) = cx.update(|cx| {
+            let store = Arc::new(Store::open_in_memory().unwrap());
+            let app = cx.new(|_| AppState::new(store, Mode::default()));
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| VideoViewer::new(app, request, false, window, cx))
+            })
+            .unwrap()
+        });
+        let closes = Rc::new(Cell::new(0));
+        let counted = closes.clone();
+        cx.update(|cx| {
+            cx.subscribe(&viewer, move |_, VideoViewerEvent::Close, _| {
+                counted.set(counted.get() + 1)
+            })
+            .detach()
+        });
+        let close = tr("video_viewer.close");
+        let mut names = Vec::new();
+        while names.last() != Some(&close) && names.len() < 12 {
+            names.push(pressed(cx, handle, "tab"));
+        }
+        assert!(
+            names.contains(&tr("video_viewer.open_externally")),
+            "{names:?}"
+        );
+        assert_eq!(names.last(), Some(&close), "{names:?}");
+        pressed(cx, handle, "enter");
+        assert_eq!(closes.get(), 1);
     }
 
     #[gpui_kit::test]
