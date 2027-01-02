@@ -314,10 +314,9 @@ impl AppState {
             return;
         }
         let previous = self.pinned_messages(chat_id).to_vec();
-        let parent_id = previous
-            .iter()
-            .find(|pin| pin.message_id == message_id)
-            .and_then(|pin| pin.parent_id.clone());
+        let before =
+            (previous.iter().cloned().enumerate()).find(|(_, pin)| pin.message_id == message_id);
+        let parent_id = before.as_ref().and_then(|(_, pin)| pin.parent_id.clone());
         let mut updated: Vec<PinnedMessage> = previous
             .iter()
             .filter(|pin| pin.message_id != message_id)
@@ -345,6 +344,7 @@ impl AppState {
             message_id.to_owned(),
             chat_id.to_owned(),
         );
+        let revert_message = owned_message.clone();
         let call = async move {
             if pinned {
                 engine.pin_message(&owned_chat, &owned_message).await
@@ -355,7 +355,13 @@ impl AppState {
             }
         };
         let revert = move |state: &mut Self, cx: &mut Context<Self>| {
-            state.store_pins(&revert_chat, previous, cx)
+            // Only this one: other messages may have been pinned or unpinned meanwhile.
+            let mut pins = state.pinned_messages(&revert_chat).to_vec();
+            pins.retain(|pin| pin.message_id != revert_message);
+            if let Some((place, pin)) = before {
+                pins.insert(place.min(pins.len()), pin);
+            }
+            state.store_pins(&revert_chat, pins, cx)
         };
         if channel {
             self.run_channel_action(
