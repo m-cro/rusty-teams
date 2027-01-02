@@ -589,7 +589,125 @@ impl Render for ForwardDialog {
 
 #[cfg(test)]
 mod tests {
-    use super::{MULTI_PREVIEW_LINES, PREVIEW_LINES, preview_lines};
+    use std::sync::Arc;
+
+    use gpui_kit::component::button::Button;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AnyWindowHandle, AppContext as _, Context, Entity, IntoElement, Keystroke,
+        ParentElement as _, Render, Styled as _, TestAppContext, Window, WindowOptions, div,
+    };
+    use store::Store;
+
+    use super::{ForwardDialog, MULTI_PREVIEW_LINES, PREVIEW_LINES, preview_lines};
+    use crate::app_state::{AppState, Mode, Selection};
+    use crate::i18n::tr;
+    use crate::message_actions::{ForwardItem, ForwardRequest, ForwardSource};
+    use crate::views::switcher::{Candidate, CandidateAvatar};
+
+    /// The dialog over a window with a button of its own.
+    struct Behind(Entity<ForwardDialog>);
+
+    impl Render for Behind {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(Button::new("behind").label("Behind"))
+                .child(self.0.clone())
+        }
+    }
+
+    /// The names of the controls that the Tab key goes to, until it comes round.
+    fn tab_round(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        cx.update_window(window, |_, window, _| window.activate_a11y_for_test())
+            .unwrap();
+        for _ in 0..20 {
+            let name = cx
+                .update_window(window, |_, window, cx| {
+                    window.dispatch_keystroke(Keystroke::parse("tab").unwrap(), cx);
+                    window.render_frame(cx);
+                    window.render_frame(cx);
+                    let tree = window.debug_a11y_tree_json().unwrap();
+                    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+                    let focused = tree["gpui_focus"].as_str().unwrap_or_default();
+                    let label = &tree["nodes"][focused]["aria"]["label"];
+                    label.as_str().unwrap_or_default().to_owned()
+                })
+                .unwrap();
+            if names.first() == Some(&name) {
+                break;
+            }
+            names.push(name);
+        }
+        names
+    }
+
+    #[gpui_kit::test]
+    fn the_tab_key_goes_round_in_the_dialog(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let (window, dialog) = cx.update(|cx| {
+            let app = cx.new(|_| AppState::new(store, Mode::default()));
+            let request = ForwardRequest::Messages(ForwardSource {
+                conversation_id: "c1".into(),
+                messages: vec![ForwardItem {
+                    message_id: "m1".into(),
+                    author: "Priya".into(),
+                    time: "12:45".into(),
+                    text: "Hello".into(),
+                    has_files: false,
+                }],
+            });
+            let chat = Candidate {
+                title: "Release".into(),
+                subtitle: "Chat".into(),
+                avatar: CandidateAvatar::Team {
+                    name: "Release".into(),
+                    key: "Release".into(),
+                },
+                selection: Selection::Chat("c2".into()),
+            };
+            let mut shown = None;
+            let (window, _) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let chats = vec![("release".to_owned(), chat)];
+                let dialog = cx.new(|cx| ForwardDialog::new(app, request, chats, window, cx));
+                shown = Some(dialog.clone());
+                cx.new(|_| Behind(dialog))
+            })
+            .unwrap();
+            (window, shown.unwrap())
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        let names = tab_round(window, cx);
+        assert!(names.contains(&tr("common.close")), "{names:?}");
+        assert!(
+            !names.contains(&tr("forward.action")),
+            "nobody is chosen: {names:?}"
+        );
+        assert!(!names.contains(&"Behind".to_owned()), "{names:?}");
+        // Enter takes the first chat, and the keyboard goes on to the message.
+        cx.update_window(window, |_, window, cx| {
+            let target = dialog.read(cx).target.clone();
+            target.update(cx, |target, cx| target.focus(window, cx));
+            window.render_frame(cx);
+            window.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let names = tab_round(window, cx);
+        assert!(names.contains(&tr("forward.action")), "{names:?}");
+        assert!(
+            names.iter().any(|name| name.contains("Release")),
+            "{names:?}"
+        );
+        assert!(!names.contains(&"Behind".to_owned()), "{names:?}");
+    }
 
     #[test]
     fn several_forwarded_messages_get_shorter_previews() {

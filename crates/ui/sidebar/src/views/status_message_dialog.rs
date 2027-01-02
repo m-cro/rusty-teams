@@ -753,46 +753,48 @@ impl Render for StatusMessageDialog {
                     .when(can_schedule_out_of_office, |card| {
                         card.child(div().w_full().h(px(1.)).bg(theme::border()))
                             .child(
-                            div().w_full().p(px(CARD_PADDING)).child(
-                                h_flex()
-                                    .id("status-message-schedule-oof")
-                                    .debug_selector(|| "status-message-schedule-oof".into())
-                                    .button_named(tr("status.schedule_out_of_office"))
-                                    .w_full()
-                                    .px(px(8.))
-                                    .py(px(6.))
-                                    .gap(px(8.))
-                                    .items_center()
-                                    .rounded(px(6.))
-                                    .tab_stop_with_ring_inside()
-                                    .cursor_pointer()
-                                    .text_size(theme::text_label())
-                                    .text_color(theme::text())
-                                    .hover(|row| row.bg(theme::popup_hover()))
-                                    .child(super::widgets::icon(
-                                        IconName::Calendar,
-                                        15.,
-                                        theme::text_soft(),
-                                    ))
-                                    .child(
-                                        div().flex_1().child(tr("status.schedule_out_of_office")),
-                                    )
-                                    .child(super::widgets::icon(
-                                        IconName::ChevronRight,
-                                        14.,
-                                        theme::text_muted(),
-                                    ))
-                                    .on_press(cx.listener(|this, _, window, cx| {
-                                        let app = this.app.clone();
-                                        cx.emit(StatusMessageDialogEvent::Close);
-                                        window.defer(cx, move |window, cx| {
+                                div().w_full().p(px(CARD_PADDING)).child(
+                                    h_flex()
+                                        .id("status-message-schedule-oof")
+                                        .debug_selector(|| "status-message-schedule-oof".into())
+                                        .button_named(tr("status.schedule_out_of_office"))
+                                        .w_full()
+                                        .px(px(8.))
+                                        .py(px(6.))
+                                        .gap(px(8.))
+                                        .items_center()
+                                        .rounded(px(6.))
+                                        .tab_stop_with_ring_inside()
+                                        .cursor_pointer()
+                                        .text_size(theme::text_label())
+                                        .text_color(theme::text())
+                                        .hover(|row| row.bg(theme::popup_hover()))
+                                        .child(super::widgets::icon(
+                                            IconName::Calendar,
+                                            15.,
+                                            theme::text_soft(),
+                                        ))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .child(tr("status.schedule_out_of_office")),
+                                        )
+                                        .child(super::widgets::icon(
+                                            IconName::ChevronRight,
+                                            14.,
+                                            theme::text_muted(),
+                                        ))
+                                        .on_press(cx.listener(|this, _, window, cx| {
+                                            let app = this.app.clone();
+                                            cx.emit(StatusMessageDialogEvent::Close);
+                                            window.defer(cx, move |window, cx| {
                                             super::out_of_office_dialog::open_out_of_office_dialog(
                                                 app, window, cx,
                                             );
                                         });
-                                    })),
-                            ),
-                        )
+                                        })),
+                                ),
+                            )
                     })
                     .focus_trap("status-message-keyboard", &self.focus),
             )
@@ -801,11 +803,91 @@ impl Render for StatusMessageDialog {
 
 #[cfg(test)]
 mod tests {
+    use super::StatusMessageDialog;
     use super::{
         NOTE_LIMIT, active_query, can_finish, clamp_edited, editor_text, moved_mentions, note_text,
         saved_length, still_matching,
     };
+    use std::sync::Arc;
+
+    use gpui_kit::component::button::Button;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AnyWindowHandle, AppContext as _, Context, Entity, IntoElement, Keystroke,
+        ParentElement as _, Render, Styled as _, TestAppContext, Window, WindowOptions, div,
+    };
+    use store::Store;
     use teams_core::StatusMention;
+
+    use crate::app_state::{AppState, Mode};
+    use crate::i18n::tr;
+
+    /// The dialog over a window with a button of its own.
+    struct Behind(Entity<StatusMessageDialog>);
+
+    impl Render for Behind {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(Button::new("behind").label("Behind"))
+                .child(self.0.clone())
+        }
+    }
+
+    /// The names of the controls that the Tab key goes to, until it comes round.
+    fn tab_round(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        cx.update_window(window, |_, window, _| window.activate_a11y_for_test())
+            .unwrap();
+        for _ in 0..20 {
+            let name = cx
+                .update_window(window, |_, window, cx| {
+                    window.dispatch_keystroke(Keystroke::parse("tab").unwrap(), cx);
+                    window.render_frame(cx);
+                    window.render_frame(cx);
+                    let tree = window.debug_a11y_tree_json().unwrap();
+                    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+                    let focused = tree["gpui_focus"].as_str().unwrap_or_default();
+                    let label = &tree["nodes"][focused]["aria"]["label"];
+                    label.as_str().unwrap_or_default().to_owned()
+                })
+                .unwrap();
+            if names.first() == Some(&name) {
+                break;
+            }
+            names.push(name);
+        }
+        names
+    }
+
+    #[gpui_kit::test]
+    fn the_tab_key_goes_round_in_the_dialog(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let (window, _) = cx.update(|cx| {
+            let app = cx.new(|_| AppState::new(store, Mode::default()));
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let dialog = cx.new(|cx| StatusMessageDialog::new(app, window, cx));
+                dialog.update(cx, |dialog, _| dialog.length = 1);
+                cx.new(|_| Behind(dialog))
+            })
+            .unwrap()
+        });
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        // The Tab key is for a name in the text, so it starts at a button.
+        cx.update_window(window, |_, window, cx| window.focus_next(cx))
+            .unwrap();
+        let names = tab_round(window, cx);
+        for label in [
+            "common.close",
+            "common.done",
+            "status.schedule_out_of_office",
+        ] {
+            assert!(names.contains(&tr(label)), "{label}: {names:?}");
+        }
+        assert!(!names.contains(&"Behind".to_owned()), "{names:?}");
+    }
 
     #[test]
     fn done_needs_at_least_one_character() {
