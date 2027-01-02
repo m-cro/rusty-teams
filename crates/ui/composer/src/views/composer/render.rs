@@ -941,9 +941,6 @@ impl Render for Composer {
                         cx.stop_propagation();
                     }
                 } else if this.link_editor.is_some() {
-                } else if this.schedule.is_some() {
-                    this.move_schedule_highlight(-1, cx);
-                    cx.stop_propagation();
                 } else if this.popup_takes_up(cx) {
                     this.move_highlight(-1, cx);
                     cx.stop_propagation();
@@ -979,9 +976,6 @@ impl Render for Composer {
                         cx.stop_propagation();
                     }
                 } else if this.link_editor.is_some() {
-                } else if this.schedule.is_some() {
-                    this.move_schedule_highlight(1, cx);
-                    cx.stop_propagation();
                 } else if this.popup_is_open() {
                     this.move_highlight(1, cx);
                     cx.stop_propagation();
@@ -1018,9 +1012,6 @@ impl Render for Composer {
                 } else if this.cell_has_focus(window, cx) {
                 } else if this.link_editor.is_some() {
                     this.apply_link(window, cx);
-                    cx.stop_propagation();
-                } else if this.schedule.is_some() {
-                    this.activate_schedule_row(window, cx);
                     cx.stop_propagation();
                 } else if this.popup_row_is_highlighted() {
                     this.accept_popup(window, cx);

@@ -1,3 +1,5 @@
+use app_ui_kit::key_stops::held_key_presses_nothing;
+use app_ui_kit::list_cursor::TabStop as _;
 use app_ui_kit::spoken::{SpokenControl as _, joined, read_news};
 use chrono::{DateTime, Local, Utc};
 use gpui_kit::component::time_field::{TimeField, TimeFieldState};
@@ -38,14 +40,7 @@ pub(super) struct CustomForm {
 pub(super) struct SchedulePopover {
     stage: Stage,
     presets: Vec<Preset>,
-    highlighted: usize,
     custom: Option<CustomForm>,
-}
-
-impl SchedulePopover {
-    fn custom_index(&self) -> usize {
-        self.presets.len()
-    }
 }
 
 fn preset_glyph(kind: PresetKind) -> &'static str {
@@ -56,7 +51,7 @@ fn preset_glyph(kind: PresetKind) -> &'static str {
     }
 }
 
-fn menu_row(id: ElementId, name: String, highlighted: bool) -> Stateful<Div> {
+fn menu_row(id: ElementId, name: String) -> Stateful<Div> {
     h_flex()
         .id(id)
         .role(Role::MenuItem)
@@ -70,8 +65,8 @@ fn menu_row(id: ElementId, name: String, highlighted: bool) -> Stateful<Div> {
         .text_size(theme::text_label())
         .text_color(theme::text())
         .cursor_pointer()
-        .when(highlighted, |row| row.bg(theme::popup_hover()))
         .hover(|row| row.bg(theme::popup_hover()))
+        .tab_stop_with_ring_inside()
 }
 
 /// The text, the quotes with the app cards, and the files, to tell whether the user changed
@@ -124,9 +119,9 @@ impl Composer {
         self.schedule = Some(SchedulePopover {
             stage: Stage::Menu,
             presets: Vec::new(),
-            highlighted: 0,
             custom: None,
         });
+        self.menu_keys.take_keyboard();
         cx.notify();
     }
 
@@ -139,9 +134,9 @@ impl Composer {
         self.schedule = Some(SchedulePopover {
             stage: Stage::Picker,
             presets: presets(Local::now()),
-            highlighted: 0,
             custom: None,
         });
+        self.menu_keys.take_keyboard();
         cx.notify();
     }
 
@@ -152,42 +147,12 @@ impl Composer {
         }
     }
 
-    pub(super) fn move_schedule_highlight(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let Some(popover) = self.schedule.as_mut() else {
-            return;
-        };
-        if !matches!(popover.stage, Stage::Picker) {
-            return;
-        }
-        if popover.custom.is_some() {
-            return;
-        }
-        let count = popover.presets.len() + 1;
-        popover.highlighted =
-            (popover.highlighted as isize + delta).rem_euclid(count as isize) as usize;
-        cx.notify();
-    }
-
-    pub(super) fn activate_schedule_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(popover) = self.schedule.as_ref() else {
-            return;
-        };
-        let highlighted = popover.highlighted;
-        let on_custom_row = highlighted == popover.custom_index();
-        let custom_open = popover.custom.is_some();
-        match popover.stage {
-            Stage::Menu => {
-                if self.schedule_blocker(cx).is_none() {
-                    self.open_schedule_picker(cx);
-                }
-            }
-            Stage::Picker if custom_open => self.confirm_custom(window, cx),
-            Stage::Picker if on_custom_row => self.expand_custom(window, cx),
-            Stage::Picker => self.schedule_preset(highlighted, window, cx),
-        }
-    }
-
-    fn schedule_preset(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn schedule_preset(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(preset) = self
             .schedule
             .as_ref()
@@ -199,7 +164,6 @@ impl Composer {
         if validate(at, Local::now()).is_err() {
             if let Some(popover) = self.schedule.as_mut() {
                 popover.presets = presets(Local::now());
-                popover.highlighted = 0;
             }
             cx.notify();
             return;
@@ -373,6 +337,19 @@ impl Composer {
         Some(
             v_flex()
                 .id("schedule-popover")
+                .role(match popover.custom {
+                    Some(_) => Role::Dialog,
+                    None => Role::Menu,
+                })
+                .aria_label(tr("composer.schedule.send"))
+                .map(held_key_presses_nothing)
+                .map(|menu| {
+                    self.with_menu_keys(
+                        menu,
+                        |this, window, cx| this.close_schedule(window, cx),
+                        cx,
+                    )
+                })
                 .map(|menu| self.beside_the_box(menu))
                 .w(px(match popover.stage {
                     Stage::Menu => MENU_WIDTH,
@@ -392,13 +369,9 @@ impl Composer {
 
     fn render_schedule_menu(&self, cx: &mut Context<Self>) -> Div {
         let blocker = self.schedule_blocker(cx);
-        let row = menu_row(
-            "schedule-send-entry".into(),
-            tr("composer.schedule.send"),
-            true,
-        )
-        .child(symbol("schedule_send", ICON_SIZE, theme::text_soft()))
-        .child(tr("composer.schedule.send"));
+        let row = menu_row("schedule-send-entry".into(), tr("composer.schedule.send"))
+            .child(symbol("schedule_send", ICON_SIZE, theme::text_soft()))
+            .child(tr("composer.schedule.send"));
         let row = match blocker {
             Some(reason) => row
                 .aria_label(joined([tr("composer.schedule.send"), reason.clone()]))
@@ -418,7 +391,6 @@ impl Composer {
                 menu_row(
                     ElementId::Name(format!("schedule-preset-{index}").into()),
                     joined([preset.label.clone(), preset.time_label.clone()]),
-                    index == popover.highlighted && popover.custom.is_none(),
                 )
                 .child(symbol(
                     preset_glyph(preset.kind),
@@ -446,14 +418,11 @@ impl Composer {
                     .bg(theme::popup_hover()),
             )
             .child(
-                menu_row(
-                    "schedule-custom".into(),
-                    tr("composer.schedule.custom"),
-                    popover.highlighted == popover.custom_index() && popover.custom.is_none(),
-                )
-                .child(symbol("event", ICON_SIZE, theme::text_soft()))
-                .child(tr("composer.schedule.custom"))
-                .on_click(cx.listener(|this, _, window, cx| this.expand_custom(window, cx))),
+                menu_row("schedule-custom".into(), tr("composer.schedule.custom"))
+                    .aria_expanded(popover.custom.is_some())
+                    .child(symbol("event", ICON_SIZE, theme::text_soft()))
+                    .child(tr("composer.schedule.custom"))
+                    .on_click(cx.listener(|this, _, window, cx| this.expand_custom(window, cx))),
             );
         if let Some(custom) = popover.custom.as_ref() {
             list = list.child(self.render_custom_form(custom, cx));
@@ -471,6 +440,7 @@ impl Composer {
                 .id(ElementId::Name(format!("schedule-day-{index}").into()))
                 .button_named(day.label.clone())
                 .aria_toggled(selected.into())
+                .tab_stop_with_ring()
                 .h(px(26.))
                 .px(px(8.))
                 .flex()
@@ -541,9 +511,12 @@ impl Composer {
                             .child(tr("composer.schedule.confirm"))
                             .when(!valid, |button| button.opacity(DISABLED_OPACITY))
                             .when(valid, |button| {
-                                button.cursor_pointer().on_click(cx.listener(
-                                    |this, _, window, cx| this.confirm_custom(window, cx),
-                                ))
+                                button
+                                    .cursor_pointer()
+                                    .tab_stop_with_ring()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_custom(window, cx)
+                                    }))
                             }),
                     ),
             )

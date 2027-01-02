@@ -3562,6 +3562,53 @@ two https://c.d"
     }
 
     #[gpui_kit::test]
+    fn a_message_is_scheduled_with_the_keyboard(cx: &mut TestAppContext) {
+        let _english = crate::i18n::locale_test_lock();
+        let mut typist = typist(cx);
+        typist.act(|window, _| window.activate_a11y_for_test());
+        let composer = typist.composer.clone();
+        typist.act(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.set_conversation("a", window, cx);
+            })
+        });
+        typist.type_text("ab");
+        press_button(&mut typist, "Actions and apps");
+        let first = presses(&mut typist, "enter");
+        assert_eq!(goes_to(&mut typist, "up"), "Custom...");
+        assert_eq!(goes_to(&mut typist, "tab"), first);
+        goes_to(&mut typist, "up");
+        let time = presses(&mut typist, "enter");
+        assert_eq!(time, "Time");
+        let last_day = goes_to(&mut typist, "shift-tab");
+        assert!(
+            !last_day.is_empty() && last_day != "Custom...",
+            "{last_day}"
+        );
+        assert_eq!(presses(&mut typist, "space"), last_day);
+        assert_eq!(goes_to(&mut typist, "tab"), "Time");
+        // The hours and the minutes, then the button.
+        let mut stop = "Time".to_owned();
+        for _ in 0..4 {
+            if stop == "Time" {
+                stop = goes_to(&mut typist, "tab");
+            }
+        }
+        assert_eq!(stop, "Schedule");
+        assert!(goes_to(&mut typist, "escape").starts_with("Type a message"));
+        assert!(!typist.cx.read(|cx| composer.read(cx).is_scheduling()));
+
+        typist.act(|window, cx| {
+            composer.update(cx, |composer, cx| composer.open_schedule_menu(cx));
+            window.render_frame(cx);
+        });
+        assert_eq!(goes_to(&mut typist, "f20"), "Schedule send");
+        assert_eq!(presses(&mut typist, "enter"), first);
+        assert!(presses(&mut typist, "enter").starts_with("Type a message"));
+        assert!(typist.cx.read(|cx| composer.read(cx).is_scheduling()));
+    }
+
+    #[gpui_kit::test]
     fn the_emoji_picker_keeps_its_own_keys(cx: &mut TestAppContext) {
         let _english = crate::i18n::locale_test_lock();
         let mut typist = typist(cx);
@@ -7404,7 +7451,7 @@ two https://c.d"
                 assert_eq!(composer.schedule_blocker(cx), None);
                 composer.open_schedule_picker(cx);
                 assert!(composer.shares_in_main(), "no time is chosen yet");
-                composer.activate_schedule_row(window, cx);
+                composer.schedule_preset(0, window, cx);
                 assert!(composer.is_scheduling());
                 assert!(!composer.shares_in_main());
             });
